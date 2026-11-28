@@ -21,6 +21,21 @@ import Testing
         #expect(!MainWindowGate.owns(drawnRefusal))
     }
 
+    @MainActor
+    @Test func givenTheMockCoordinator_whenAGateIsSet_thenTheSidebarReasonFollowsTheGateKind() {
+        // given
+        let sut = MainWindowNavigationCoordinatorMock()
+        // when / then
+        sut.mainGate = .contractRefused(status: "x", code: nil)
+        #expect(sut.sidebarViewModel.creationBlock == .setup)
+        sut.mainGate = .capabilityMissing(status: "x", code: nil)
+        #expect(sut.sidebarViewModel.creationBlock == .setup)
+        sut.mainGate = .storeUnusable(StoreAttention(error: drawnRefusal))
+        #expect(sut.sidebarViewModel.creationBlock == .store)
+        sut.mainGate = nil
+        #expect(sut.sidebarViewModel.creationBlock == nil)
+    }
+
     // MARK: Rendered copy
 
     @Test func givenTheDrawnStoreGate_whenCopyIsBuilt_thenItIsTheApprovedWording() {

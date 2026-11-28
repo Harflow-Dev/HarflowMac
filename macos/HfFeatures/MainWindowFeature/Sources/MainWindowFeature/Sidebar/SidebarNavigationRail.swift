@@ -104,6 +104,9 @@ struct SidebarNavigationRail<VM: SidebarViewModel>: View {
             .help(title)
             .accessibilityLabel(title)
             .accessibilityAddTraits(viewModel.selection == destination ? .isSelected : [])
+            // The rail already reads "dimmed" through `.disabled`, so only the reason is added (no value, which would
+            // double up). The hint is for the two creation buttons only.
+            .accessibilityHint(creates ? viewModel.creationBlock?.accessibilityHint ?? "" : "")
             .disabled(viewModel.showsSetupGate || (creates && !viewModel.creationIsAvailable))
     }
 }

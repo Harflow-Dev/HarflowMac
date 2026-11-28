@@ -26,8 +26,9 @@ struct SidebarListPresentation: Equatable, Sendable {
     /// Explicit render role: production scrolls `.unified` (navigation, Running and Recent work in
     /// one bounded outline); `.combined`, `.running` and `.recent` remain the legacy fixture roles.
     var role: Role = .combined
-    /// False while the task store gate blocks creation: the New task and Workflows rows are drawn dimmed and cannot be selected.
-    var creationAvailable = true
+    /// Non-nil while creation is blocked: the New task and Workflows rows are drawn dimmed, cannot be selected and
+    /// announce the reason. Part of the input's equality, so a changed reason republishes.
+    var creationBlock: SidebarCreationBlock?
 }
 
 struct SidebarListEntry: Identifiable, Equatable, Sendable {
@@ -103,17 +104,19 @@ struct SidebarNavigationEntry: Equatable, Sendable {
     var badge: NeedsYouBadge = .none
     var shortcut: String?
     /// A disabled row is dimmed and is not a selectable destination.
-    var isEnabled = true
+    var isEnabled: Bool { unavailableReason == nil }
+    /// Why the row is dimmed, announced by VoiceOver; nil for an enabled row.
+    var unavailableReason: SidebarCreationBlock?
 
     /// The unified scroll's navigation order: New task, Needs you, Workflows, Resources, Statistics, Pending launches.
-    static func unifiedEntries(badge: NeedsYouBadge, creationAvailable: Bool = true) -> [SidebarNavigationEntry] {
+    static func unifiedEntries(badge: NeedsYouBadge, creationBlock: SidebarCreationBlock? = nil) -> [SidebarNavigationEntry] {
         [
             .init(id: "navigation:new-task", title: "New task", artwork: .plus,
-                  destination: .newSession, shortcut: "⌘N", isEnabled: creationAvailable),
+                  destination: .newSession, shortcut: "⌘N", unavailableReason: creationBlock),
             .init(id: "navigation:needs-you", title: "Needs you", artwork: .hand,
                   destination: .needsYou(itemID: nil), badge: badge),
             .init(id: "navigation:workflows", title: "Workflows", artwork: .workflow,
-                  destination: .workflowLibrary, isEnabled: creationAvailable),
+                  destination: .workflowLibrary, unavailableReason: creationBlock),
             .init(id: "navigation:resources", title: "Resources", artwork: .gauge,
                   destination: .resourceSlots),
             .init(id: "navigation:statistics", title: "Statistics", artwork: .chart,

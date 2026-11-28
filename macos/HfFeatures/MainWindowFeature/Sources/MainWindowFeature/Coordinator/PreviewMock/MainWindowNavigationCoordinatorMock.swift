@@ -34,7 +34,11 @@ final class MainWindowNavigationCoordinatorMock: MainWindowNavigationCoordinator
     var mainGate: MainWindowGate? {
         didSet {
             sidebarViewModel.forcesSetupGate = mainGate?.givesSidebarToSetupLine == true
-            sidebarViewModel.forcesCreationBlocked = mainGate != nil
+            if case .storeUnusable = mainGate {
+                sidebarViewModel.forcesCreationBlocked = true
+            } else {
+                sidebarViewModel.forcesCreationBlocked = false
+            }
         }
     }
 

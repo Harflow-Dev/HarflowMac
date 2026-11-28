@@ -259,7 +259,6 @@ final class SidebarVM: SidebarViewModel {
     private(set) var showsSetupGate = false
     /// Written on change only: the task store gate is up, so creation is blocked while the populated sidebar stays.
     private(set) var storeBlocksCreation = false
-    var creationIsAvailable: Bool { runtimeSetupState.isReady && !showsSetupGate && !storeBlocksCreation }
     @ObservationIgnored private var renderedShowsRefreshNote = false
     var showsRefreshNote: Bool {
         get { access(keyPath: \.showsRefreshNote); return renderedShowsRefreshNote }

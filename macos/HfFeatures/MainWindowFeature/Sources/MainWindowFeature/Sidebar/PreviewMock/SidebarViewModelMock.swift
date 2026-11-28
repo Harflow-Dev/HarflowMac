@@ -46,7 +46,12 @@ final class SidebarViewModelMock: SidebarViewModel {
     var storeNeedsAttention = false
     /// Preview and test input: the task store gate blocks creation although the sidebar body shows.
     var forcesCreationBlocked = false
-    var creationIsAvailable: Bool { !showsSetupGate && !forcesCreationBlocked }
+    var creationBlock: SidebarCreationBlock? {
+        if !runtimeSetupState.isReady { return .setup }
+        if forcesCreationBlocked { return .store }
+        return showsSetupGate ? .setup : nil
+    }
+
     /// Preview and test input: the refresh note leads the list.
     var showsRefreshNote = false
     var refreshRetryTapCount = 0

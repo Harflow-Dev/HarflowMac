@@ -29,9 +29,11 @@ protocol SidebarViewModel: ViewModel {
     /// the listing is refused by a contract or capability gate. Declared here, not only in an extension, because the
     /// views are generic over their view model and an extension-only member would dispatch to the default.
     var showsSetupGate: Bool { get }
-    /// Whether New task and the workflow creation and library rows act: false under the setup line and under the task
-    /// store gate, which keeps the populated sidebar. A requirement, for the same reason as `showsSetupGate`.
-    var creationIsAvailable: Bool { get }
+    /// Why New task and the workflow creation and library rows are blocked, nil when they act: under the setup line or
+    /// the task store gate (which keeps the populated sidebar). Drives the dimmed rows' VoiceOver value and hint. A
+    /// requirement, for the same reason as `showsSetupGate`; `creationIsAvailable` derives from it and is never
+    /// overridden.
+    var creationBlock: SidebarCreationBlock? { get }
     /// Whether the list leads with the "Couldn't refresh your work" note: a listed sidebar whose refresh failed. A
     /// requirement, for the same reason as `showsSetupGate`.
     var showsRefreshNote: Bool { get }
@@ -88,7 +90,9 @@ extension SidebarViewModel {
     var storeNeedsAttention: Bool { false }
     var runtimeSetupState: RuntimeSetupState { .ready }
     var showsSetupGate: Bool { !runtimeSetupState.isReady }
-    var creationIsAvailable: Bool { !showsSetupGate }
+    /// Whether the creation rows act. Derived from the `creationBlock` requirement; conformers must not shadow it.
+    var creationIsAvailable: Bool { creationBlock == nil }
+    var creationBlock: SidebarCreationBlock? { showsSetupGate ? .setup : nil }
     var showsRefreshNote: Bool { false }
     func didTapRetryRefresh() {}
     func didTapRuntimeSetup() {}
@@ -254,7 +258,7 @@ struct SidebarView<VM: SidebarViewModel>: View {
                 transitionEpoch: transitionEpoch,
                 needsYouBadge: viewModel.needsYouBadge,
                 role: .unified,
-                creationAvailable: viewModel.creationIsAvailable
+                creationBlock: viewModel.creationBlock
             ),
             selection: viewModel.selection,
             seenIDs: seenRowIDs,

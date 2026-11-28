@@ -294,11 +294,117 @@ extension SidebarVMTests {
 
     @Test func givenCreationBlockedByTheStore_whenTheNavigationEntriesAreBuilt_thenOnlyCreationRowsAreDisabled() {
         // given / when
-        let entries = SidebarNavigationEntry.unifiedEntries(badge: .none, creationAvailable: false)
+        let entries = SidebarNavigationEntry.unifiedEntries(badge: .none, creationBlock: .store)
         // then
         #expect(entries.filter { !$0.isEnabled }.map(\.destination) == [.newSession, .workflowLibrary])
         #expect(SidebarNavigationEntry.unifiedEntries(badge: .none).filter { !$0.isEnabled }.isEmpty)
         let disabled = SidebarListEntry(id: "navigation:new-task", content: .navigation(entries[0]))
         #expect(disabled.destination == nil)
+    }
+
+    // MARK: - Unavailable cue
+
+    private func creationEntries(for sut: SidebarVM) -> [SidebarNavigationEntry] {
+        SidebarNavigationEntry.unifiedEntries(badge: .none, creationBlock: sut.creationBlock)
+            .filter { [.newSession, .workflowLibrary].contains($0.destination) }
+    }
+
+    @Test func givenTheCueConstants_whenRead_thenTheyEqualTheApprovedWording() {
+        // given / when / then
+        #expect(SidebarCreationBlock.accessibilityValue == "Unavailable")
+        #expect(SidebarCreationBlock.setup.accessibilityHint == "Available after Harflow finishes setting up.")
+        #expect(SidebarCreationBlock.store.accessibilityHint == "Available after the task store is fixed in Settings.")
+    }
+
+    @Test func givenSetupIsNotFinished_whenTheEntriesAreBuilt_thenCreationRowsCarryTheSetupReason() {
+        // given
+        let sut = makeSUT().sut
+        // when
+        sut.applyRuntimeSetup(givenUpdateFailed())
+        let entries = creationEntries(for: sut)
+        // then
+        #expect(sut.creationBlock == .setup)
+        #expect(entries.count == 2)
+        #expect(entries.allSatisfy { !$0.isEnabled && $0.unavailableReason == .setup })
+        #expect(entries.allSatisfy { $0.unavailableReason?.accessibilityHint == "Available after Harflow finishes setting up." })
+    }
+
+    @Test func givenAStoreRefusal_whenTheEntriesAreBuilt_thenCreationRowsCarryTheStoreReason() {
+        // given
+        let sut = makeSUT().sut
+        // when
+        sut.applyStoreRecovery(givenStoreRefusal())
+        let entries = creationEntries(for: sut)
+        // then
+        #expect(sut.creationBlock == .store)
+        #expect(entries.count == 2)
+        #expect(entries.allSatisfy { !$0.isEnabled && $0.unavailableReason == .store })
+        #expect(entries.allSatisfy { $0.unavailableReason?.accessibilityHint == "Available after the task store is fixed in Settings." })
+    }
+
+    @Test func givenARuntimeThatIsNotReadyAndTheStoreGate_whenTheReasonIsRead_thenSetupWins() {
+        // given
+        let sut = makeSUT().sut
+        sut.applyStoreRecovery(givenStoreRefusal())
+        // when
+        sut.applyRuntimeSetup(givenUpdateFailed())
+        // then
+        #expect(sut.storeBlocksCreation)
+        #expect(sut.creationBlock == .setup)
+        #expect(!sut.creationIsAvailable)
+    }
+
+    @Test func givenAReadyRuntimeWithTheStoreGateAndAContractGate_whenTheReasonIsRead_thenStoreWins() async {
+        // given
+        let harness = makeSUT()
+        let sut = harness.sut
+        sut.didAppear()
+        harness.listErrorSubject.send(givenContractError())
+        await waitUntil { sut.showsSetupGate }
+        // when
+        sut.applyStoreRecovery(givenStoreRefusal())
+        // then
+        #expect(sut.runtimeSetupState.isReady)
+        #expect(sut.storeBlocksCreation)
+        #expect(sut.creationBlock == .store)
+    }
+
+    @Test func givenAReadyRuntimeWithOnlyAContractGate_whenTheReasonIsRead_thenSetup() async {
+        // given
+        let harness = makeSUT()
+        let sut = harness.sut
+        sut.didAppear()
+        // when
+        harness.listErrorSubject.send(givenContractError())
+        await waitUntil { sut.showsSetupGate }
+        // then
+        #expect(sut.creationBlock == .setup)
+    }
+
+    @Test func givenThePreviewMockWithTheStoreGate_whenTheEntriesAreBuilt_thenCreationRowsAreDisabledWithTheStoreReason() {
+        // given
+        let mock = SidebarViewModelMock()
+        // when
+        mock.forcesCreationBlocked = true
+        let entries = SidebarNavigationEntry.unifiedEntries(badge: .none, creationBlock: mock.creationBlock)
+        // then
+        #expect(mock.creationBlock == .store)
+        #expect(!mock.creationIsAvailable)
+        #expect(entries.filter { !$0.isEnabled }.map(\.destination) == [.newSession, .workflowLibrary])
+        #expect(entries.filter { !$0.isEnabled }.allSatisfy { $0.unavailableReason == .store })
+        mock.forcesCreationBlocked = false
+        #expect(mock.creationBlock == nil)
+        #expect(mock.creationIsAvailable)
+    }
+
+    @Test func givenNothingBlocks_whenTheEntriesAreBuilt_thenNoRowHasAReason() {
+        // given
+        let sut = makeSUT().sut
+        // when
+        let entries = SidebarNavigationEntry.unifiedEntries(badge: .none, creationBlock: sut.creationBlock)
+        // then
+        #expect(sut.creationBlock == nil)
+        #expect(sut.creationIsAvailable)
+        #expect(entries.allSatisfy { $0.isEnabled && $0.unavailableReason == nil })
     }
 }

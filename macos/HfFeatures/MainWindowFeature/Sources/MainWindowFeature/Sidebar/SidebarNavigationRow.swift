@@ -42,11 +42,27 @@ struct SidebarNavigationRow: View {
         .opacity(navigation.isEnabled ? 1 : 0.4)
         .accessibilityIdentifier("sidebar-navigation-\(navigation.title)")
         .accessibilityLabel(accessibilityLabel)
+        .modifier(UnavailableAccessibility(reason: navigation.unavailableReason))
     }
 
     /// The Needs you row carries its count like its former header and Overview representations.
     private var accessibilityLabel: String {
         navigation.destination == .needsYou(itemID: nil) ? navigation.badge.accessibilityLabel : navigation.title
+    }
+}
+
+/// Adds the "Unavailable" value and the reason hint to a dimmed creation row; no-op for an enabled row.
+private struct UnavailableAccessibility: ViewModifier {
+    let reason: SidebarCreationBlock?
+
+    func body(content: Content) -> some View {
+        if let reason {
+            content
+                .accessibilityValue(SidebarCreationBlock.accessibilityValue)
+                .accessibilityHint(reason.accessibilityHint)
+        } else {
+            content
+        }
     }
 }
 

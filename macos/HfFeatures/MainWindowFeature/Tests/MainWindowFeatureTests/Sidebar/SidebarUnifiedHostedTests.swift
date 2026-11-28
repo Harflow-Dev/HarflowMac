@@ -138,6 +138,22 @@ struct SidebarUnifiedHostedTests {
         #expect(try fixture.cellSelectedFlags(for: ["navigation:needs-you", "navigation:statistics"]) == [true, false])
     }
 
+    @Test(arguments: [SidebarCreationBlock.setup, .store])
+    func givenCreationIsBlocked_whenHosted_thenTheNewTaskRowAnnouncesUnavailableWithTheReason(_ block: SidebarCreationBlock) async throws {
+        // given
+        let fixture = try await UnifiedSidebarHostFixture(sections: Self.scrollingSections(), witnessName: "creation-block-\(block)")
+        defer { fixture.close() }
+        // when
+        fixture.model.creationBlock = block
+        await waitUntil(timeout: 5) {
+            fixture.newTaskAccessibilityElement()?.accessibilityObjectValue("accessibilityValue") == "Unavailable"
+        }
+        // then
+        let row = try #require(fixture.newTaskAccessibilityElement())
+        #expect(row.accessibilityObjectValue("accessibilityValue") == "Unavailable")
+        #expect(row.accessibilityObjectValue("accessibilityHelp") == block.accessibilityHint)
+    }
+
     @Test func givenOverflowingHistory_whenBottomIsOffscreen_thenAdmissionIsRevisionQualified() async throws {
         // given
         let fixture = try await UnifiedSidebarHostFixture(sections: Self.scrollingSections(), witnessName: "revision-qualified")
@@ -264,6 +280,8 @@ private final class UnifiedSidebarHostedModel: SidebarViewModel {
     var taskHistoryState = HistoryLoadingState()
     var workflowHistoryState = HistoryLoadingState()
     var historyPresentationRevision = 0
+    /// Test input: why the creation rows are dimmed; nil leaves them enabled.
+    var creationBlock: SidebarCreationBlock?
 
     private(set) var newSessionTapCount = 0
     private(set) var loadMoreTasksTapCount = 0
@@ -353,6 +371,16 @@ private final class UnifiedSidebarHostFixture {
     }
 
     var unifiedOutline: NSOutlineView? { Self.unifiedOutline(in: host) }
+    func newTaskAccessibilityElement() -> NSObject? {
+        func walk(_ object: NSObject) -> NSObject? {
+            if object.accessibilityObjectValue("accessibilityIdentifier") == "sidebar-navigation-New task" { return object }
+            let selector = NSSelectorFromString("accessibilityChildren")
+            guard object.responds(to: selector),
+                  let children = object.perform(selector)?.takeUnretainedValue() as? [Any] else { return nil }
+            return children.lazy.compactMap { ($0 as? NSObject).flatMap(walk) }.first
+        }
+        return walk(host)
+    }
 
     var allOutlines: [NSOutlineView] { Self.allViews(of: host).compactMap { $0 as? NSOutlineView } }
     var allScrollViews: [NSScrollView] { Self.allViews(of: host).compactMap { $0 as? NSScrollView } }
