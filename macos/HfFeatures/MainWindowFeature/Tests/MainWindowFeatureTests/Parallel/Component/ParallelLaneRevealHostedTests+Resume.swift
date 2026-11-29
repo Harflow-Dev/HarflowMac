@@ -48,6 +48,25 @@ extension ParallelLaneRevealHostedTests {
         return try #require(resumeRowScroll(in: fixture, lanes: lanes))
     }
 
+    /// Scrolls the row to its far right and requires both the live document width and the visible edge to settle at the design
+    /// width. HarflowDesign 2153ab1, v2/styles/bundle.css:359-360 (`.hd-lanes{gap:1px}`, `.hd-lane{flex:1 0 360px}`): the lane row
+    /// is `n * 360 + (n - 1)` wide, so the design width carries no trailing separator. The lazy stack can still estimate the
+    /// unrealised last lane's separator (1 point wider) until the row scrolls there, so the live document width is read again
+    /// after the scroll instead of being taken once at offset 0.
+    private func scrollToFarRight(_ scroll: NSScrollView, lanes: Int, in fixture: RedesignHost) async throws {
+        let document = try #require(scroll.documentView)
+        let designWidth = CGFloat(lanes) * ParallelTestGeometry.laneStride - ParallelLayout.dividerWidth
+        let viewport = scroll.contentView.bounds.width
+        let widthBeforeScroll = document.frame.width
+        scroll.contentView.scroll(to: CGPoint(x: designWidth - viewport, y: 0))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        await fixture.settle { abs(document.frame.width - designWidth) < 0.5 && abs(scroll.documentVisibleRect.maxX - designWidth) < 1 }
+        let diagnostics = "design width \(designWidth), document width before scroll \(widthBeforeScroll), after \(document.frame.width), "
+            + "viewport \(viewport), visible \(scroll.documentVisibleRect)"
+        try #require(abs(document.frame.width - designWidth) < 0.5, "document width never settled to the design width: \(diagnostics)")
+        try #require(abs(scroll.documentVisibleRect.maxX - designWidth) < 1, "the row is not at its far right: \(diagnostics)")
+    }
+
     @Test(arguments: LaneResumeScenario.allCases)
     func givenFinishedLanes_whenALaneIsResumed_thenTheRowStaysInsideItsDocumentWithNoEmptySpace(scenario: LaneResumeScenario) async throws {
         // given: five finished lanes in the minimum 736 point viewport, the row at one of its two ends.
@@ -66,12 +85,8 @@ extension ParallelLaneRevealHostedTests {
         harness.tasksSubject.send(tasks)
         await fixture.settle { harness.sut.columns.count == initialLanes && harness.sut.isPresentationSettled && rowScroll(lanes: initialLanes) != nil }
         let initialScroll = try #require(rowScroll(lanes: initialLanes))
-        let initialDocumentWidth = try #require(initialScroll.documentView).frame.width
         if scenario.startsAtFarRight {
-            initialScroll.contentView.scroll(to: CGPoint(x: initialDocumentWidth - initialScroll.contentView.bounds.width, y: 0))
-            initialScroll.reflectScrolledClipView(initialScroll.contentView)
-            await fixture.settle { abs(initialScroll.documentVisibleRect.maxX - initialDocumentWidth) < 1 }
-            try #require(abs(initialScroll.documentVisibleRect.maxX - initialDocumentWidth) < 1)
+            try await scrollToFarRight(initialScroll, lanes: initialLanes, in: fixture)
         } else {
             try #require(initialScroll.documentVisibleRect.minX == 0)
         }
