@@ -131,7 +131,8 @@ struct WorkflowSelectedSidebar<VM: WorkflowViewModel>: View {
                     WorkflowActivityMessageComposer(viewModel: viewModel,
                                                     showsBubbles: !usesInlineDocument(state) && viewModel.nativeActivity == nil,
                                                     composerEdge: selectedFallbackComposerEdge,
-                                                    selectedTaskInspector: usesInlineDocument(state) && viewModel.activityMessageTarget.taskID != nil)
+                                                    selectedTaskInspector: usesInlineDocument(state) && viewModel.activityMessageTarget.taskID != nil,
+                                                    isSelectedPane: true)
                         .fixedSize(horizontal: false, vertical: true)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { composerHeight = $0 }
                 }

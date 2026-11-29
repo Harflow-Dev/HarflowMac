@@ -53,6 +53,18 @@ struct WorkflowActivityMessageComposer<VM: WorkflowViewModel>: View {
     var queueOnly = false
     var composerEdge = false
     var selectedTaskInspector = false
+    /// The selected node pane's own composer. Its plain variant (no `composerEdge`, no `selectedTaskInspector`) takes the
+    /// approved insets; every other mount, including the steering footer, keeps its metrics.
+    var isSelectedPane = false
+
+    /// HarflowDesign b710856, `v2/scripts/states-run-actions.js:117,127` and `v2/styles/bundle.css:139`, state
+    /// `workflow-run/node-message-unavailable`: the wrapper pads `--space-3` on every side under a full-width top border, and
+    /// `.hd-composer` pads `--space-2 --space-2 --space-2 --space-3`.
+    private var usesPlainSelectedPaneInsets: Bool { isSelectedPane && !composerEdge && !selectedTaskInspector }
+    private var plainBoxInsets: EdgeInsets {
+        EdgeInsets(top: HfRadius.Metrics.spacing8, leading: HfRadius.Metrics.spacing12,
+                   bottom: HfRadius.Metrics.spacing8, trailing: HfRadius.Metrics.spacing8)
+    }
 
     /// An existing reason ("Not called yet.") keeps its own copy; unsupported applies to an otherwise sendable target,
     /// locking with no placeholder, no hint and no Send now.
@@ -86,7 +98,11 @@ struct WorkflowActivityMessageComposer<VM: WorkflowViewModel>: View {
             MessageBoxView(model: Self.boxModel(target: target, unsupported: unsupported, isBusy: viewModel.isBusy, queueOnly: queueOnly,
                                                phaseLock: viewModel.activityMessagePhaseLock),
                            onSubmitNow: queueOnly ? nil : submitNow,
-                           isCompact: true, wrapperTopInset: composerEdge ? 0 : nil, selectedTaskInspector: selectedTaskInspector) {
+                           isCompact: true, wrapperTopInset: composerEdge ? 0 : nil,
+                           wrapperInset: usesPlainSelectedPaneInsets ? HfRadius.Metrics.spacing12 : nil,
+                           showsTopDivider: usesPlainSelectedPaneInsets,
+                           boxInsets: usesPlainSelectedPaneInsets ? plainBoxInsets : nil,
+                           selectedTaskInspector: selectedTaskInspector) {
                 submit($0)
             }
             .id(target)

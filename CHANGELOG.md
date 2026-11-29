@@ -5,6 +5,7 @@
 - The menu bar popover shows the runtime's own message when an answered question is no longer current, as the main window does.
 - Keyboard focus returns to the resource owner after Back from the toolbar with Full Keyboard Access on.
 - VoiceOver announces dimmed New task and Workflows rows as unavailable, with the reason.
+- The composer in a selected workflow node's pane uses the approved insets: a full-width top divider, 12 point wrapper padding and 8/8/8/12 box padding. The Graph inspector, the node pane's inspector-document composers, task detail and the steering composers are unchanged.
 
 ## 0.1.0
 

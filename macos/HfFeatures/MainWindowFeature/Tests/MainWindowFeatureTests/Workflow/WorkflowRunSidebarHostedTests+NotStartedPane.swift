@@ -105,13 +105,90 @@ extension WorkflowRunSidebarHostedTests {
         #expect(topGap >= -1, "The header does not extend above the pane: gap \(topGap)")
         #expect(topGap <= 2 * headerInset, "The header floats \(topGap) points below the pane top (limit \(2 * headerInset))")
 
-        // then: the composer's lowest edge, over every element carrying its identifier, is at the pane bottom, at most the
-        // composer wrapper's bottom padding above it.
-        let composerBottom = try #require(composerFrames(in: fixture).map(\.minY).min())
+        // then: the composer's lowest edge, over every element carrying its identifier, is at the design's distance from the pane
+        // bottom. HarflowDesign b710856, `v2/scripts/states-run-actions.js:117,127` and `v2/styles/bundle.css:139`, state
+        // `workflow-run/node-message-unavailable`: wrapper padding `--space-3` (12) + the `.hd-composer` 1 pt border + its
+        // `--space-2` (8) bottom padding = 21. The design's border takes CSS layout space; the product's glass stroke overlays
+        // without taking layout, so the controls measure 20, inside 21 at the unchanged tolerance of 1 in both directions.
+        let frames = composerFrames(in: fixture)
+        let composerBottom = try #require(frames.map(\.minY).min())
         let bottomGap = composerBottom - paneRect.minY
-        let wrapperBottom = WorkflowCompactMetrics.regularWrapperBottom
-        #expect(bottomGap >= -1, "The composer does not extend below the pane: gap \(bottomGap)")
-        #expect(bottomGap <= wrapperBottom + 1, "The composer floats \(bottomGap) points above the pane bottom (limit \(wrapperBottom + 1))")
+        let designBottom = HfRadius.Metrics.spacing12 + 1 + HfRadius.Metrics.spacing8
+        #expect(bottomGap >= designBottom - 1, "The composer sits \(bottomGap) points above the pane bottom (design \(designBottom), lower limit)")
+        #expect(bottomGap <= designBottom + 1, "The composer floats \(bottomGap) points above the pane bottom (design \(designBottom), upper limit)")
+
+        // then: the same design's field leading inset is the wrapper's 12 plus the `.hd-composer` 1 pt border plus its 12 pt left
+        // padding = 25 (`.hd-root *` is `box-sizing:border-box`, `bundle.css:5`; the border is `bundle.css:139`; the inline padding
+        // `--space-2 --space-2 --space-2 --space-3` is in `states-run-actions.js` `composer()`, with `--space-3` 12). It is the
+        // same border the 21 bottom counts. The wrapper also carries a full-width top border above its inset
+        // (`border-top:1px solid var(--border)`, `states-run-actions.js:117`).
+        let leadingInset = try #require(frames.map(\.minX).min()) - paneRect.minX
+        let designLeading = HfRadius.Metrics.spacing12 + 1 + HfRadius.Metrics.spacing12
+        #expect(abs(leadingInset - designLeading) <= 1, "The composer's leading inset is \(leadingInset) points (design \(designLeading) ±1), frames \(frames)")
+        let composerTop = try #require(frames.map(\.maxY).max())
+        #expect(hasFullWidthDivider(in: fixture.host, paneRect: paneRect, composerTop: composerTop),
+                "No full-width divider row within 14 to 28 points above the composer top \(composerTop) in pane \(paneRect)")
+    }
+
+    /// Whether the wrapper's top border, a thin full-width line, sits 14 to 28 points above `composerTop` (window space): the
+    /// border, then the wrapper's 12 point inset and the box's 8 point padding. The raster is the root hosting view's, so the
+    /// pane's offset inside it is applied here. The rule is `FullWidthDividerDetector.containsLine`.
+    func hasFullWidthDivider(in host: NSView, paneRect: CGRect, composerTop: CGFloat) -> Bool {
+        let shot = Shot(host)
+        let originX = paneRect.minX, originY = host.bounds.height - paneRect.maxY
+        let columns = stride(from: 2, through: Int(paneRect.width) - 3, by: 8).map { Int((originX + CGFloat($0)) * shot.scale) }
+        let top = originY + (paneRect.maxY - composerTop)
+        let rows = Int(((top - 28) * shot.scale).rounded()) ... Int(((top - 14) * shot.scale).rounded())
+        return FullWidthDividerDetector.containsLine(columns: columns, rows: rows) { shot.rgb(px: $0, $1) }
+    }
+
+    /// The selected pane's composer variants that keep their own approved metrics when the plain variant changes. Each one
+    /// is mounted as `WorkflowSelectedSidebar` does (`isSelectedPane: true`, and `selectedFallbackComposerEdge` implies the
+    /// inspector document, so the edge variant is always an inspector too).
+    enum ComposerVariantGuard: String, CaseIterable, CustomTestStringConvertible, Sendable {
+        /// Divider, top inset 0, 16 point outer bottom padding, and no wrapper bottom (inspector document).
+        case composerEdgeInspector
+        /// `usesInlineDocument` with a task and no edge: wrapper bottom 0.
+        case selectedTaskInspector
+
+        var testDescription: String { rawValue }
+        var composerEdge: Bool { self == .composerEdgeInspector }
+
+        /// Lowest composer element above the host bottom. A regression guard for values from before the plain-variant change,
+        /// not a design value. `selectedTaskInspector` (12) was measured in a hosted run, the same in both appearances.
+        /// `composerEdgeInspector` (28) is arithmetic and not yet measured: 0 wrapper bottom + 12 box padding + 16 outer padding;
+        /// the next hosted run confirms it. The earlier measurement of 48 was the edge variant without the inspector flag, which
+        /// the product never mounts.
+        var pinnedBottomGap: CGFloat {
+            switch self {
+            case .composerEdgeInspector: 28
+            case .selectedTaskInspector: 12
+            }
+        }
+    }
+
+    @Test(arguments: ComposerVariantGuard.allCases, [ColorScheme.light, .dark])
+    func givenComposerEdgeOrInspectorVariant_whenMountedAtTheHostBottom_thenBottomGapKeepsItsMeasuredValue(
+        variant: ComposerVariantGuard, appearance: ColorScheme
+    ) async throws {
+        // given
+        let vm = WorkflowPreview.make(run: true)
+        defer { vm.didDisappear() }
+        let composer = WorkflowActivityMessageComposer(
+            viewModel: vm, composerEdge: variant.composerEdge, selectedTaskInspector: true, isSelectedPane: true)
+        let fixture = RedesignHost(
+            VStack(spacing: 0) { Spacer(minLength: 0); composer }.preferredColorScheme(appearance), size: CGSize(width: 420, height: 280))
+        defer { fixture.close() }
+
+        // when
+        func composerElements() -> [NSObject] {
+            fixture.descendants.flatMap { fixture.elements(in: $0) }.filter { fixture.matches($0, "workflow-activity-message-composer") }
+        }
+        await fixture.settle { !composerElements().isEmpty }
+
+        // then
+        let gap = try #require(composerElements().compactMap(fixture.frame).map(\.minY).min())
+        #expect(abs(gap - variant.pinnedBottomGap) <= 0.5, "\(variant.rawValue) \(appearance): measured bottom gap \(gap), pinned \(variant.pinnedBottomGap)")
     }
 
     /// The window-space frames of every pane element with the fallback composer's identifier (it may resolve to children).

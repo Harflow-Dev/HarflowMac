@@ -158,6 +158,14 @@ struct MessageBoxView: View {
     var isCompact = false
     var compactWrapper = false
     var wrapperTopInset: CGFloat?
+    /// `.standard` only: one inset for every side of the wrapper (the horizontal, top and bottom defaults otherwise). A
+    /// `wrapperTopInset` still wins for the top, and `selectedTaskInspector` still draws no bottom inset.
+    var wrapperInset: CGFloat?
+    /// `.standard` only: a full-width divider above the wrapper's inset.
+    var showsTopDivider = false
+    /// `.standard` only: the padding between the glass box and its controls (12 on every side by default, 16 horizontal
+    /// when not compact).
+    var boxInsets: EdgeInsets?
     var selectedTaskInspector = false
     var style: MessageBoxStyle = .standard
     var isStandalone = false
@@ -268,11 +276,12 @@ struct MessageBoxView: View {
         if fieldFocused { button.keyboardShortcut(.return, modifiers: .command) } else { button }
     }
 
-    private var standardBody: some View {
-        VStack(alignment: .leading, spacing: HfRadius.Metrics.spacing8) {
+    @ViewBuilder private var standardBody: some View {
+        let wrapped = VStack(alignment: .leading, spacing: HfRadius.Metrics.spacing8) {
             controls
-            .padding(.horizontal, isCompact ? HfRadius.Metrics.spacing12 : HfRadius.Metrics.spacing16)
-            .padding(.vertical, HfRadius.Metrics.spacing12)
+            .padding(boxInsets ?? EdgeInsets(
+                top: HfRadius.Metrics.spacing12, leading: isCompact ? HfRadius.Metrics.spacing12 : HfRadius.Metrics.spacing16,
+                bottom: HfRadius.Metrics.spacing12, trailing: isCompact ? HfRadius.Metrics.spacing12 : HfRadius.Metrics.spacing16))
             .glassEffect(.regular, in: RoundedRectangle(cornerRadius: HfRadius.Metrics.composerCornerRadius))
             if isEnabled, !selectedTaskInspector {
                 Text(model.printedHint)
@@ -281,10 +290,19 @@ struct MessageBoxView: View {
                     .padding(.leading, HfRadius.Metrics.spacing16)
             }
         }
-        .padding(.horizontal, isCompact ? HfRadius.Metrics.spacing8 : HfRadius.Metrics.spacing24)
-        .padding(.top, wrapperTopInset ?? (compactWrapper ? WorkflowCompactMetrics.compactWrapperTop : WorkflowCompactMetrics.regularWrapperTop))
+        .padding(.horizontal, wrapperInset ?? (isCompact ? HfRadius.Metrics.spacing8 : HfRadius.Metrics.spacing24))
+        .padding(.top, wrapperTopInset ?? wrapperInset
+            ?? (compactWrapper ? WorkflowCompactMetrics.compactWrapperTop : WorkflowCompactMetrics.regularWrapperTop))
         .padding(.bottom, selectedTaskInspector ? 0
-            : (compactWrapper ? WorkflowCompactMetrics.compactWrapperBottom : WorkflowCompactMetrics.regularWrapperBottom))
+            : (wrapperInset ?? (compactWrapper ? WorkflowCompactMetrics.compactWrapperBottom : WorkflowCompactMetrics.regularWrapperBottom)))
+        if showsTopDivider {
+            VStack(spacing: HfRadius.Metrics.zero) {
+                Divider()
+                wrapped
+            }
+        } else {
+            wrapped
+        }
     }
 
     /// `.hd-composer` inside its task-screen wrapper. The wrapper is clear so the page background shows.
