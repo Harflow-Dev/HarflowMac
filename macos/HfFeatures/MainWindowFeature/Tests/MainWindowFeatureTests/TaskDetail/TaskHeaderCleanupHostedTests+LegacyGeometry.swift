@@ -12,6 +12,11 @@ import Testing
 /// no deliberate gap. Both rows are `HStack(spacing: spacing8)` of a 16 point symbol column and text, stacked in a
 /// `VStack(spacing: spacing12)`, inside the header's horizontal padding (24 for group, 16 for embedded), under the
 /// title block whose metadata row starts at the same padding.
+///
+/// The reference is HarflowDesign 7150aa7, `features/work-interaction.html` ("Header rows = Notices + continuity"). It is exploratory
+/// and not a v2-approved state. The owner accepted the alignment on 2026-11-29: the two rows must line up with each other, icon
+/// and text column within 1 point, measured on rendered ink. The notice is one plain `Button` whose accessibility frame starts at its
+/// symbol, which is not the bare inset, so that frame is never compared to the inset.
 extension TaskHeaderCleanupHostedTests {
     /// A wide window, in both appearances, and a narrow one at which the continuity text wraps.
     enum LegacyHeaderLayout: String, CaseIterable, CustomTestStringConvertible, Sendable {
@@ -42,18 +47,17 @@ extension TaskHeaderCleanupHostedTests {
                 && !legacyFrames(BackendStyle.displayName("claude"), in: host).isEmpty
         }
 
-        // then: the two rows start at the header's shared leading inset.
+        // then: the continuity row starts at the header's shared leading inset (its text sits one symbol column and gap in).
         let symbolColumn = HfRadius.Metrics.spacing16
         let textGap = HfRadius.Metrics.spacing8
         let rowGap = HfRadius.Metrics.spacing12
         let inset = chrome == .embedded ? HfRadius.Metrics.spacing16 : HfRadius.Metrics.spacing24
         let hostLeading = host.page.host.convert(host.page.host.bounds, to: nil).minX
+        let continuity = try #require(legacyFrames(continuityText, in: host).first)
         let noticeFrames = legacyFrames(noticeText, in: host)
         // The notice row is one plain button whose label is the symbol column, the gap and the text.
         let noticeRow = try #require(noticeFrames.min { $0.minX < $1.minX })
-        let continuity = try #require(legacyFrames(continuityText, in: host).first)
         let continuityLeading = continuity.minX - textGap - symbolColumn
-        #expect(abs(noticeRow.minX - (hostLeading + inset)) <= 1, "notice row leading \(noticeRow.minX), expected inset \(inset)")
         #expect(abs(continuityLeading - (hostLeading + inset)) <= 1, "continuity row leading \(continuityLeading), expected inset \(inset)")
 
         // then: the metadata row above (the backend label starts it) and the title share that inset.
@@ -65,17 +69,30 @@ extension TaskHeaderCleanupHostedTests {
             #expect(abs(title.minX - (hostLeading + inset)) <= 1, "title leading \(title.minX), expected inset \(inset)")
         }
 
-        // then: the text starts one symbol column and one gap after the row's leading edge in both rows. The notice text's own
-        // frame comes from the button's accessibility children; it is required, never derived from the continuity text.
-        let noticeTextFrame = try #require(noticeFrames.max { $0.minX < $1.minX }.flatMap { $0.minX > noticeRow.minX + 1 ? $0 : nil },
-                                           "notice text frame not separable from its button: \(noticeFrames)")
-        #expect(abs(noticeTextFrame.minX - (noticeRow.minX + symbolColumn + textGap)) <= 1,
-                "notice text \(noticeTextFrame.minX), notice row \(noticeRow.minX)")
-        #expect(abs(noticeTextFrame.minX - continuity.minX) <= 1, "notice text \(noticeTextFrame.minX), continuity text \(continuity.minX)")
+        // then: the two rows align with each other on rendered ink: the symbol's leading edge and the text column, within 1 point.
+        let details = try #require(legacyFrames("Show supervision details", in: host).first)
+        let shot = Shot(host.page.host)
+        let hostRect = host.page.host.convert(host.page.host.bounds, to: nil)
+        func ink(of row: CGRect, from start: CGFloat, to end: CGFloat) -> CGFloat? {
+            // The band is in host-local x (the raster's own space); the AX row frames are window space.
+            let band = CGRect(x: start, y: hostRect.maxY - row.maxY, width: end - start, height: row.height)
+            return shot.inkBounds(inBand: band)?.minX
+        }
+        let symbolStart = inset - 4, textStart = inset + symbolColumn + 2, textEnd = inset + symbolColumn + textGap + 36
+        let continuityRow = continuity.union(details)
+        let noticeSymbol = try #require(ink(of: noticeRow, from: symbolStart, to: textStart), "no notice symbol ink")
+        let continuitySymbol = try #require(ink(of: continuityRow, from: symbolStart, to: textStart),
+                                            "no continuity symbol ink")
+        let noticeTextInk = try #require(ink(of: noticeRow, from: textStart, to: textEnd), "no notice text ink")
+        let continuityTextInk = try #require(ink(of: continuityRow, from: textStart, to: textEnd),
+                                             "no continuity text ink")
+        let measured = "ink x (host-local): symbol notice \(noticeSymbol), continuity \(continuitySymbol); text notice \(noticeTextInk), "
+            + "continuity \(continuityTextInk); inset \(inset)"
+        #expect(abs(noticeSymbol - continuitySymbol) <= 1, "symbol edges differ by more than 1 point, \(measured)")
+        #expect(abs(noticeTextInk - continuityTextInk) <= 1, "text columns differ by more than 1 point, \(measured)")
 
         // then: the gap between the rows is the stack's row spacing (the rows are top aligned, so the continuity row's top
         // is the top of its tallest child).
-        let details = try #require(legacyFrames("Show supervision details", in: host).first)
         let continuityTop = max(continuity.maxY, details.maxY)
         let gap = noticeRow.minY - continuityTop
         #expect(abs(gap - rowGap) <= 1, "notice-to-continuity gap \(gap), expected \(rowGap)")
