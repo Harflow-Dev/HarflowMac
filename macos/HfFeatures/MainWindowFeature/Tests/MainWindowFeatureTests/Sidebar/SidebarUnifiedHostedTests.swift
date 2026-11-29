@@ -146,12 +146,17 @@ struct SidebarUnifiedHostedTests {
         // when
         fixture.model.creationBlock = block
         await waitUntil(timeout: 5) {
-            fixture.newTaskAccessibilityElement()?.accessibilityObjectValue("accessibilityValue") == "Unavailable"
+            fixture.newTaskAccessibilityElements().contains { $0.accessibilityObjectValue("accessibilityValue") == "Unavailable" }
         }
-        // then
-        let row = try #require(fixture.newTaskAccessibilityElement())
-        #expect(row.accessibilityObjectValue("accessibilityValue") == "Unavailable")
-        #expect(row.accessibilityObjectValue("accessibilityHelp") == block.accessibilityHint)
+        // then: the approved wording (dimmed-row cue proposal) is pinned literally.
+        let expectedHint = block == .setup ? "Available after Harflow finishes setting up." : "Available after the task store is fixed in Settings."
+        let rows = fixture.newTaskAccessibilityElements()
+        let announced = rows.filter { $0.accessibilityObjectValue("accessibilityValue") == "Unavailable" }
+        let described = rows.map { ($0.accessibilityObjectValue("accessibilityValue"), $0.accessibilityObjectValue("accessibilityHelp")) }
+        try #require(!announced.isEmpty, "none of the \(rows.count) objects with the New task identifier has the value Unavailable: \(described)")
+        for row in announced {
+            #expect(row.accessibilityObjectValue("accessibilityHelp") == expectedHint, "of \(rows.count) matches: \(described); expected hint \(expectedHint)")
+        }
     }
 
     @Test func givenOverflowingHistory_whenBottomIsOffscreen_thenAdmissionIsRevisionQualified() async throws {
@@ -323,10 +328,11 @@ private final class UnifiedSidebarHostFixture {
     let host: NSHostingView<AnyView>
     let window: NSWindow
     let witnessName: String
-
+    private static let enhancedUI = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface") // SwiftUI builds the AX tree only for an assistive client
+    private let previousEnhancedUI = NSApplication.shared.accessibilityAttributeValue(UnifiedSidebarHostFixture.enhancedUI)
     init(sections: [SidebarSection], witnessName: String) async throws {
         // given
-        _ = NSApplication.shared
+        NSApplication.shared.accessibilitySetValue(true, forAttribute: Self.enhancedUI)
         let model = UnifiedSidebarHostedModel()
         model.sections = sections
         self.model = model
@@ -368,18 +374,12 @@ private final class UnifiedSidebarHostFixture {
         captureHistoryWitnessJSON()
         window.contentView = nil
         window.close()
+        NSApplication.shared.accessibilitySetValue(previousEnhancedUI, forAttribute: Self.enhancedUI)
     }
 
     var unifiedOutline: NSOutlineView? { Self.unifiedOutline(in: host) }
-    func newTaskAccessibilityElement() -> NSObject? {
-        func walk(_ object: NSObject) -> NSObject? {
-            if object.accessibilityObjectValue("accessibilityIdentifier") == "sidebar-navigation-New task" { return object }
-            let selector = NSSelectorFromString("accessibilityChildren")
-            guard object.responds(to: selector),
-                  let children = object.perform(selector)?.takeUnretainedValue() as? [Any] else { return nil }
-            return children.lazy.compactMap { ($0 as? NSObject).flatMap(walk) }.first
-        }
-        return walk(host)
+    func newTaskAccessibilityElements(newTaskID: String = "sidebar-navigation-New task") -> [NSObject] {
+        SidebarNativeBaselineFixture.accessibilityObjects(host).filter { $0.accessibilityObjectValue("accessibilityIdentifier") == newTaskID }
     }
 
     var allOutlines: [NSOutlineView] { Self.allViews(of: host).compactMap { $0 as? NSOutlineView } }
