@@ -32,6 +32,8 @@ jobs:
           test "$(swiftformat --version)" = "0.60.1"
           test "$(swiftlint --version)" = "0.63.2"
       - run: swiftformat macos scripts/support --lint && swiftlint lint --strict
+      - name: Approve exact pinned Swift macros on hosted CI
+        run: /usr/bin/python3 -I scripts/ci/trust_swift_macros.py
       - run: macos/build-app.sh
       - run: /usr/bin/python3 -I scripts/ci/release.py bundle
       - name: Guarded Swift package tests

@@ -41,6 +41,8 @@ jobs:
             version=$(/usr/bin/python3 -I scripts/ci/release.py source)
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Approve exact pinned Swift macros on hosted CI
+        run: /usr/bin/python3 -I scripts/ci/trust_swift_macros.py
       - name: Build exact ad-hoc arm64 app
         run: |
           test "$(uname -m)" = arm64
