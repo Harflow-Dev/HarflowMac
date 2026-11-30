@@ -94,8 +94,6 @@ struct SidebarPresentationBuilder: Sendable {
     var remainingWorkflowReveal: String?
 
     static func compute(_ input: SidebarPresentationInput) -> SidebarPresentationBuild? {
-        let start = MonitorMetrics.begin()
-        defer { MonitorMetrics.end(start, stage: .sidebarBuild, backgroundThread: !Thread.isMainThread) }
         var builder = Self(input: input)
         return try? builder.build()
     }

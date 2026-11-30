@@ -53,6 +53,10 @@ final class SidebarVM: SidebarViewModel {
     @ObservationIgnored var pendingPresentationInput: SidebarPresentationInput?
     @ObservationIgnored var pendingPresentationStart: UInt64?
     @ObservationIgnored var pendingPresentationScheduledStart: UInt64?
+    @ObservationIgnored var pendingSidebarClockRequestID: UInt64?
+    @ObservationIgnored var currentSidebarClockRequestID: UInt64?
+    // Populated only for metrics. The snapshot can retain old source arrays until the next apply or clock stop.
+    @ObservationIgnored var lastAppliedDiagnosticInput: SidebarPresentationInput?
     @ObservationIgnored var desiredSelection: MonitorDestination?
     @ObservationIgnored var presentationRevision = 0
     @ObservationIgnored var presentationEpoch = 0
@@ -344,6 +348,7 @@ final class SidebarVM: SidebarViewModel {
         presentationEnabled = false
         presentationEpoch += 1
         pendingPresentationInput = nil
+        pendingSidebarClockRequestID = nil
         presentationWorker?.cancel()
         stopWorkflowPolling()
         stopPresentationTick()
@@ -466,74 +471,30 @@ final class SidebarVM: SidebarViewModel {
         recompute()
     }
 
-    func recompute() {
+    func recompute(clockRequestID: UInt64? = nil) {
+        // Every recompute invalidates an earlier candidate, even when its worker can still apply.
+        currentSidebarClockRequestID = clockRequestID
         guard presentationEnabled else { return }
         let start = MonitorMetrics.begin()
+        let writesBeforePreparation = presentationWrites
         let nextConnected = latestListError == nil && latestHasListed
         if isConnected != nextConnected { isConnected = nextConnected }
         let nextConnection = useCase.connectionLine
         if connectionLine != nextConnection { connectionLine = nextConnection }
         let input = presentationInput()
-        schedulePresentation(input, requestedStart: start)
-        MonitorMetrics.end(start, stage: .sidebarPreparation)
+        let proofWrites = clockProofBaseline(for: input, requestID: clockRequestID, writes: writesBeforePreparation)
+        schedulePresentation(input, requestedStart: start, clockRequestID: clockRequestID, proofWrites: proofWrites)
+        MonitorMetrics.end(start, stage: .sidebarPreparation, sidebarClockRequestID: clockRequestID)
     }
 
-    func schedulePresentation(_ input: SidebarPresentationInput, requestedStart: UInt64?) {
-        pendingPresentationScheduledStart = MonitorMetrics.begin()
-        if let active = activePresentationInput {
-            pendingPresentationStart = requestedStart
-            pendingPresentationInput = input
-            if !input.hasSameSources(as: active) {
-                presentationRevision += 1
-                presentationWorker?.cancel()
-            }
-            return
-        }
-        pendingPresentationStart = requestedStart
-        startPresentation(input)
-    }
-
-    func startPresentation(_ input: SidebarPresentationInput) {
-        let revision = presentationRevision
-        let epoch = presentationEpoch
-        let latencyStart = pendingPresentationStart ?? MonitorMetrics.begin()
-        pendingPresentationStart = nil
-        let schedulingStart = pendingPresentationScheduledStart
-        pendingPresentationScheduledStart = nil
-        let transaction = nextPresentationTransaction
-        nextPresentationTransaction = Transaction()
-        activePresentationInput = input
-        let build = presentationBuild
-        let worker = Task.detached(priority: .utility) { () -> SidebarPresentationBuild? in
-            MonitorMetrics.end(schedulingStart, stage: .sidebarScheduling)
-            return await build(input)
-        }
-        presentationWorker = worker
-        presentationCompletion = Task { [weak self] in
-            let result = await worker.value
-            guard let self else { return }
-            if let result, presentationEnabled, epoch == presentationEpoch, revision == presentationRevision {
-                withTransaction(transaction) { applyPresentation(result) }
-                MonitorMetrics.end(latencyStart, stage: .sidebarUpdateLatency)
-            }
-            presentationWorker = nil
-            presentationCompletion = nil
-            activePresentationInput = nil
-            if presentationEnabled, let pending = pendingPresentationInput {
-                pendingPresentationInput = nil
-                startPresentation(pending)
-            } else if presentationEnabled {
-                continueVisibleHistoryLoading()
-            }
-        }
-    }
-
-    func applyPresentation(_ result: SidebarPresentationBuild) {
+    /// Returns the expected section and revision writes if no other presentation fields changed.
+    func applyPresentation(_ result: SidebarPresentationBuild, clockRequestID: UInt64?) -> Int? {
         let start = MonitorMetrics.begin()
         var writes = 0
         let state = result.presentation
         let contentChanged = sections != state.sections || savedWorkflows != state.savedWorkflows
         if sections != state.sections { sections = state.sections; writes += 1 }
+        let sectionWrites = writes
         if savedWorkflows != state.savedWorkflows { savedWorkflows = state.savedWorkflows; writes += 1 }
         if contentChanged { historyPresentationRevision += 1; writes += 1 }
         if backendTabs != state.backendTabs { backendTabs = state.backendTabs; writes += 1 }
@@ -558,8 +519,10 @@ final class SidebarVM: SidebarViewModel {
         if emptyStateMessage != empty { emptyStateMessage = empty; writes += 1 }
         let loading = computeShowsLoadingSkeleton()
         if showsLoadingSkeleton != loading { showsLoadingSkeleton = loading; writes += 1 }
-        MonitorMetrics.end(start, stage: .sidebarApply, renderingWrites: writes)
+        MonitorMetrics.end(start, stage: .sidebarApply, renderingWrites: writes, sidebarClockRequestID: clockRequestID)
         recordContentReady(start)
+        let allowedWrites = sectionWrites * 2
+        return writes == allowedWrites && result.consumedReveal == nil ? allowedWrites : nil
     }
 
     private func recordContentReady(_ start: UInt64?) {

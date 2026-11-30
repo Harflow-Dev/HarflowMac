@@ -11,6 +11,8 @@ public enum MonitorMetrics {
         case transport, decode, workflowLoad, workflowReconciliation, workflowViewUpdate, sidebarViewUpdate
         case sidebarContentReady, workflowContentReady
         case sidebarPreparation, sidebarScheduling, sidebarBuild, sidebarApply, sidebarUpdateLatency
+        /// Successful, isolated minute-clock request with only section and history revision writes allowed.
+        case sidebarClockOnly
         case parallelPreparation, parallelScheduling, parallelBuild, parallelApply, parallelUpdateLatency
         case parallelViewport, parallelLeases
         case activityFold
@@ -20,6 +22,18 @@ public enum MonitorMetrics {
 
     private static let enabled = ProcessInfo.processInfo.environment["HARFLOW_MONITOR_METRICS"] == "1"
     private static let lock = NSLock()
+    // Access is serialized by lock.
+    nonisolated(unsafe) private static var sidebarClockRequestSequence: UInt64 = 0
+
+    /// Returns a process-local ID for a minute-tick request when metrics are enabled.
+    /// Consumers must scope correlations to one process's metric stream.
+    public static func beginSidebarClockRequest() -> UInt64? {
+        guard enabled else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        sidebarClockRequestSequence += 1
+        return sidebarClockRequestSequence
+    }
 
     /// Returns a monotonic start only when instrumentation is explicitly enabled.
     public static func begin() -> UInt64? {
@@ -30,14 +44,16 @@ public enum MonitorMetrics {
     /// Optional sidebar counters report actual rendering writes and whether building occurred off the main thread.
     public static func end(_ start: UInt64?, stage: Stage, bytes: Int = 0, stderrBytes: Int = 0,
                            renderingWrites: Int? = nil, backgroundThread: Bool? = nil,
-                           residentColumns: Int? = nil, leasedMembers: Int? = nil, builtColumns: Int? = nil) {
+                           residentColumns: Int? = nil, leasedMembers: Int? = nil, builtColumns: Int? = nil,
+                           sidebarClockRequestID: UInt64? = nil) {
         guard let start else { return }
         let elapsed = DispatchTime.now().uptimeNanoseconds - start
         var usage = rusage()
         let peak = getrusage(RUSAGE_SELF, &usage) == 0 ? usage.ru_maxrss : 0
         let data = encoded(stage: stage, elapsedNanoseconds: elapsed, bytes: bytes, peakRSSBytes: peak,
                            stderrBytes: stderrBytes, renderingWrites: renderingWrites, backgroundThread: backgroundThread,
-                           residentColumns: residentColumns, leasedMembers: leasedMembers, builtColumns: builtColumns)
+                           residentColumns: residentColumns, leasedMembers: leasedMembers, builtColumns: builtColumns,
+                           sidebarClockRequestID: sidebarClockRequestID)
         lock.lock()
         defer { lock.unlock() }
         FileHandle.standardError.write(data)
@@ -45,7 +61,8 @@ public enum MonitorMetrics {
 
     static func encoded(stage: Stage, elapsedNanoseconds: UInt64, bytes: Int, peakRSSBytes: Int, stderrBytes: Int = 0,
                         renderingWrites: Int? = nil, backgroundThread: Bool? = nil,
-                        residentColumns: Int? = nil, leasedMembers: Int? = nil, builtColumns: Int? = nil) -> Data {
+                        residentColumns: Int? = nil, leasedMembers: Int? = nil, builtColumns: Int? = nil,
+                        sidebarClockRequestID: UInt64? = nil) -> Data {
         var record: [String: Any] = [
             "monitor_metric_version": 1, "stage": stage.rawValue,
             "duration_ms": Double(elapsedNanoseconds) / 1_000_000,
@@ -57,6 +74,7 @@ public enum MonitorMetrics {
         if let residentColumns { record["resident_columns"] = max(0, residentColumns) }
         if let leasedMembers { record["leased_members"] = max(0, leasedMembers) }
         if let builtColumns { record["built_columns"] = max(0, builtColumns) }
+        if let sidebarClockRequestID { record["sidebar_clock_request_id"] = sidebarClockRequestID }
         var data = (try? JSONSerialization.data(withJSONObject: record, options: .sortedKeys)) ?? Data()
         data.append(0x0A)
         return data

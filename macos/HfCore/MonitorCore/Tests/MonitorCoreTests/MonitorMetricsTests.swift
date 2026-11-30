@@ -73,4 +73,18 @@ struct MonitorMetricsTests {
         #expect(record["rendering_writes"] as? Int == 0)
         #expect(record["background_thread"] as? Int == 0)
     }
+
+    @Test(arguments: [MonitorMetrics.Stage.sidebarPreparation, .sidebarScheduling, .sidebarBuild, .sidebarApply,
+                      .sidebarUpdateLatency, .sidebarClockOnly])
+    func givenClockRequest_whenEncoded_thenStagesCanBeCorrelated(stage: MonitorMetrics.Stage) throws {
+        // given
+        let requestID: UInt64 = 42
+        let data = MonitorMetrics.encoded(stage: stage, elapsedNanoseconds: 0, bytes: 0, peakRSSBytes: 0,
+                                          sidebarClockRequestID: requestID)
+        // when
+        let record = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        // then
+        #expect(record["sidebar_clock_request_id"] as? UInt64 == requestID)
+        #expect(record["stage"] as? String == stage.rawValue)
+    }
 }

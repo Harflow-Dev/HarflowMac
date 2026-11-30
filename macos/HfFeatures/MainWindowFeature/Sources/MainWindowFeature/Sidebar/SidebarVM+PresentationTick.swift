@@ -2,6 +2,7 @@ import Combine
 import Foundation
 import HfRepository
 import MonitorCore
+import SwiftUI
 
 // MARK: - Sidebar presentation tick (B2)
 
@@ -31,6 +32,96 @@ final class SidebarPresentationClock {
 }
 
 extension SidebarVM {
+    func clockProofBaseline(for input: SidebarPresentationInput, requestID: UInt64?, writes: Int) -> Int? {
+        guard let requestID, requestID == currentSidebarClockRequestID, writes == presentationWrites,
+              presentationWorker == nil, activePresentationInput == nil, pendingPresentationInput == nil,
+              let lastAppliedDiagnosticInput, input.hasSameSources(as: lastAppliedDiagnosticInput)
+        else { return nil }
+        return writes
+    }
+
+    func schedulePresentation(
+        _ input: SidebarPresentationInput, requestedStart: UInt64?, clockRequestID: UInt64?, proofWrites: Int?
+    ) {
+        pendingPresentationScheduledStart = MonitorMetrics.begin()
+        pendingPresentationStart = requestedStart
+        if let active = activePresentationInput {
+            pendingPresentationInput = input
+            pendingSidebarClockRequestID = clockRequestID
+            if !input.hasSameSources(as: active) {
+                presentationRevision += 1
+                presentationWorker?.cancel()
+            }
+            return
+        }
+        startPresentation(input, clockRequestID: clockRequestID, proofWrites: proofWrites)
+    }
+
+    private func startPresentation(_ input: SidebarPresentationInput, clockRequestID: UInt64?, proofWrites: Int? = nil) {
+        let revision = presentationRevision
+        let epoch = presentationEpoch
+        let latencyStart = pendingPresentationStart ?? MonitorMetrics.begin()
+        pendingPresentationStart = nil
+        let schedulingStart = pendingPresentationScheduledStart
+        pendingPresentationScheduledStart = nil
+        let transaction = nextPresentationTransaction
+        nextPresentationTransaction = Transaction()
+        activePresentationInput = input
+        let build = presentationBuild
+        let worker = Task.detached(priority: .utility) { () -> SidebarPresentationBuild? in
+            MonitorMetrics.end(schedulingStart, stage: .sidebarScheduling, sidebarClockRequestID: clockRequestID)
+            let buildStart = MonitorMetrics.begin()
+            let background = buildStart != nil && Self.isBackgroundThread()
+            let result = await build(input)
+            MonitorMetrics.end(buildStart, stage: .sidebarBuild, backgroundThread: background, sidebarClockRequestID: clockRequestID)
+            return result
+        }
+        presentationWorker = worker
+        presentationCompletion = Task { [weak self] in
+            let result = await worker.value
+            guard let self else { return }
+            var expectedClockWrites: Int?
+            if let result, presentationEnabled, epoch == presentationEpoch, revision == presentationRevision {
+                let canProveClock = !worker.isCancelled
+                    && canProveClockApply(input, result: result, requestID: clockRequestID, writes: proofWrites)
+                let allowedWrites = withTransaction(transaction) { applyPresentation(result, clockRequestID: clockRequestID) }
+                if canProveClock, let proofWrites, let allowedWrites { expectedClockWrites = proofWrites + allowedWrites }
+                if latencyStart != nil, epoch == presentationEpoch { lastAppliedDiagnosticInput = input }
+                MonitorMetrics.end(latencyStart, stage: .sidebarUpdateLatency, sidebarClockRequestID: clockRequestID)
+            }
+            presentationWorker = nil
+            presentationCompletion = nil
+            activePresentationInput = nil
+            if presentationEnabled, let pending = pendingPresentationInput {
+                let pendingClockRequestID = pendingSidebarClockRequestID
+                pendingPresentationInput = nil
+                pendingSidebarClockRequestID = nil
+                startPresentation(pending, clockRequestID: pendingClockRequestID)
+            } else if presentationEnabled {
+                continueVisibleHistoryLoading()
+            }
+            // Check again after the synchronous transaction and history continuation in case they
+            // published other state or triggered another request.
+            if let clockRequestID, clockRequestID == currentSidebarClockRequestID, let expectedClockWrites,
+               expectedClockWrites == presentationWrites, taskHistoryLoadTask == nil, workflowHistoryLoadTask == nil {
+                MonitorMetrics.end(latencyStart, stage: .sidebarClockOnly, sidebarClockRequestID: clockRequestID)
+            }
+        }
+    }
+
+    private func canProveClockApply(
+        _ input: SidebarPresentationInput, result: SidebarPresentationBuild, requestID: UInt64?, writes: Int?
+    ) -> Bool {
+        guard let requestID, requestID == currentSidebarClockRequestID, writes == presentationWrites,
+              clock.visibility.mainWindowVisible, isConnected == (latestListError == nil && latestHasListed),
+              connectionLine == useCase.connectionLine,
+              input.collapsed == result.collapsed, input.expanded == result.expanded, input.siblings == result.siblings,
+              input.workflowReveal == result.remainingWorkflowReveal
+        else { return false }
+        return input.hasSameSources(as: presentationInput())
+    }
+
+    private nonisolated static func isBackgroundThread() -> Bool { !Thread.isMainThread }
 
     /// (Re)starts the minute-aligned presentation tick. Called on `didAppear()` and on each show —
     /// re-aligning to the next boundary means a window shown at :59 is not left waiting a full
@@ -55,6 +146,8 @@ extension SidebarVM {
     }
 
     func stopPresentationTick() {
+        currentSidebarClockRequestID = nil
+        lastAppliedDiagnosticInput = nil
         clock.generation += 1
         clock.oneShot?.cancel()
         clock.oneShot = nil
@@ -66,7 +159,7 @@ extension SidebarVM {
     /// clock, and the equality-guarded presentation setters suppress anything that did not change.
     func minuteTicked() {
         guard clock.visibility.mainWindowVisible else { return }
-        recompute()
+        recompute(clockRequestID: MonitorMetrics.beginSidebarClockRequest())
     }
 
     /// Reacts to later visibility changes (the current value is handled by `didAppear()` itself:
