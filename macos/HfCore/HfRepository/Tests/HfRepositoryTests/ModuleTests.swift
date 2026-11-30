@@ -49,4 +49,31 @@ struct ModuleTests {
         #expect(GlobalValues.backendsRepository is BackendsRepositoryImpl)
         #expect(GlobalValues.modelCatalogRepository is ModelCatalogRepositoryImpl)
     }
+
+    @Test func givenModuleInitialized_whenConsumersWrite_thenTheyUseTheProcessPreferenceStore() async throws {
+        // given — the test runner is never the shipped identity, so its writes must go to the isolated suite.
+        try #require(PreferenceIsolation.current.isIsolated)
+        let sut = Module()
+        let store = PreferenceIsolation.current.defaults
+        let usageKey = AgentUsageRepositoryImpl.storageKey
+        let settingKey = SettingsRepositoryImpl.notifyOnNeedsYouKey
+        let previousSetting = store.object(forKey: settingKey)
+        let previousUsage = store.data(forKey: usageKey)
+        defer {
+            if let previousSetting { store.set(previousSetting, forKey: settingKey) } else { store.removeObject(forKey: settingKey) }
+            if let previousUsage { store.set(previousUsage, forKey: usageKey) } else { store.removeObject(forKey: usageKey) }
+        }
+
+        // when
+        sut.initializeModule()
+        GlobalValues.settingsRepository.setNotifyOnNeedsYou(false)
+        await GlobalValues.agentUsageRepository.record(AgentUsageIdentity(backend: "codex", model: "gpt"), acknowledgementID: "module-ack")
+
+        // then
+        #expect((GlobalValues.settingsRepository as? SettingsRepositoryImpl)?.defaults === store)
+        #expect((GlobalValues.agentUsageRepository as? AgentUsageRepositoryImpl)?.defaults === store)
+        #expect((GlobalValues.needsYouNotifier as? InteractionEventNotifier)?.defaults === store)
+        #expect(store.object(forKey: settingKey) as? Bool == false)
+        #expect(store.data(forKey: usageKey) != nil)
+    }
 }

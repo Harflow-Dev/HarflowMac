@@ -67,9 +67,15 @@
     "count": 1
   },
   {
+    "file": "tests/ci/test_defaults_suite_guard.py",
+    "literal": "project.pbxproj",
+    "reason": "The production identity regression reads the app target's bundle identifier from the canonical Apple Xcode project file.",
+    "count": 1
+  },
+  {
     "file": "scripts/legacy-name-allowlist.json",
     "literal": "project.pbxproj",
     "reason": "Exact canonical Apple Xcode project filename recorded for path and regression exceptions.",
-    "count": 4
+    "count": 5
   }
 ]

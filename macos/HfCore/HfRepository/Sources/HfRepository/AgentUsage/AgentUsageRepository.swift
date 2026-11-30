@@ -89,8 +89,11 @@ public final class AgentUsageRepositoryImpl: AgentUsageRepository, @unchecked Se
     public static let storageKey = "agentUsage.v1"
     @Subjected private var value: AgentUsageSnapshot
     private let storage: Storage
+    /// The store the counts persist in; internal so tests can assert which store was injected.
+    let defaults: UserDefaults
 
     public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
         let persistence = DefaultsPersistence(defaults: defaults)
         let initial = persistence.load().flatMap { try? JSONDecoder().decode(State.self, from: $0) } ?? State()
         _value = Subjected(wrappedValue: initial.snapshot)

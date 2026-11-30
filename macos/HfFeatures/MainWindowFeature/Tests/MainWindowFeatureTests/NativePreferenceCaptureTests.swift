@@ -77,7 +77,10 @@ struct NativePreferenceCaptureTests {
     }
 
     private func capture(_ view: AnyView, size: CGSize, dark: Bool) async throws -> Data {
+        let scratch = ScratchDefaults(label: "WorkCapture")
+        defer { scratch.remove() }
         let controller = NSHostingController(rootView: view
+            .defaultAppStorage(scratch.defaults)
             .environment(\.hfReduceMotionOverride, true)
             .preferredColorScheme(dark ? .dark : .light))
         controller.sceneBridgingOptions = .all

@@ -277,8 +277,10 @@ extension WorkflowRunSidebarHostedTests {
         let firstElement = try #require(fixture.element(firstID))
         let firstFrame = try #require(fixture.frame(firstElement))
         #expect(oldFeed.contentView.convert(oldFeed.contentView.bounds, to: nil).insetBy(dx: -1, dy: -1).contains(firstFrame))
+        try #require(vm.selectedActivationID != "specialist-1", "Pointer target is already selected before the click")
         try clickHostedCallSelector(firstID, frame: firstFrame, fixture: fixture)
         await fixture.settle { vm.selectedActivationID == "specialist-1" }
+        try #require(vm.selectedActivationID == "specialist-1", "Clicking the call selector must select specialist-1")
         await vm.sidebarTask?.value
         taskUpdates.send(Array(harness.tasksBox.value.values))
         await fixture.settle {

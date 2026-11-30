@@ -44,6 +44,9 @@ import time
 from dataclasses import dataclass, field
 from typing import Sequence
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import prefs_guard  # noqa: E402  (read-only preferences guard shared with profile-monitor.py)
+
 __all__ = [
     "AGGREGATE_TIMEOUT_SECONDS",
     "BUILD_TIMEOUT_SECONDS",
@@ -53,11 +56,13 @@ __all__ = [
     "TESTING_LIBRARY_VERSIONS",
     "Partition",
     "PartitionResult",
+    "RunnerCleanupUnverified",
     "RunnerError",
     "RunnerResult",
     "ValidationResult",
     "build_partitions",
     "main",
+    "owned_cleanup_unverified",
     "parse_list_output",
     "run_package",
     "suite_filter",
@@ -75,6 +80,11 @@ DISCOVERY_TIMEOUT_SECONDS = 600
 SUITE_TIMEOUT_SECONDS = 300
 AGGREGATE_TIMEOUT_SECONDS = 1200
 TERM_GRACE_SECONDS = 5.0
+
+# The gate also reads this if a signal interrupts exception propagation.
+owned_cleanup_unverified = False
+owned_stop_requested = lambda: False
+
 HOSTED_SUITES = frozenset({
     "MainWindowFeatureTests.WorkflowDiscardHostedTests",
     "MainWindowFeatureTests.WorkflowDeleteHostedTests",
@@ -188,6 +198,10 @@ LIBRARY_VERSION = re.compile(r"Testing Library Version: (\S+)")
 
 class RunnerError(Exception):
     """A fail-closed discovery, partitioning or execution error."""
+
+
+class RunnerCleanupUnverified(Exception):
+    """The runner could not verify that its owned process group stopped."""
 
 
 @dataclass(frozen=True)
@@ -667,24 +681,36 @@ def validate_stdout(
     return failures
 
 
+def _group_status(pgid: int, timeout: float) -> tuple[bool, list[int]]:
+    """Observe the leader and live group members without reaping the leader."""
+    listing = subprocess.run(
+        ["ps", "-axo", "pid=,pgid=,stat="],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        timeout=timeout, check=True,
+    ).stdout
+    leader_done = False
+    live_members = []
+    for line in listing.splitlines():
+        pid_text, group_text, state = line.split()
+        if int(group_text) != pgid:
+            continue
+        pid = int(pid_text)
+        if state.startswith("Z"):
+            if pid == pgid:
+                leader_done = True
+        else:
+            live_members.append(pid)
+    return leader_done, live_members
+
+
 def _signal_group(pgid: int, sig: int) -> None:
     """Signal the process group this runner owns via start_new_session."""
     try:
         os.killpg(pgid, sig)
-    except ProcessLookupError:
-        pass
-    except PermissionError:
+    except (ProcessLookupError, PermissionError):
         # Darwin can report EPERM for a group containing only zombies.
-        # Verify that case while the owned leader still pins the group ID.
-        listing = subprocess.run(
-            ["ps", "-axo", "pid=,pgid=,stat="],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            timeout=5.0, check=True,
-        ).stdout
-        for line in listing.splitlines():
-            _, group_text, state = line.split()
-            if int(group_text) == pgid and not state.startswith("Z"):
-                raise
+        # The post-KILL probe verifies inactivity independently of these errors.
+        pass
 
 
 def run_process(
@@ -695,107 +721,114 @@ def run_process(
     stderr_path: str,
     env: dict[str, str] | None = None,
 ) -> tuple[int | None, bool, float]:
-    """Run argv in its own process group with redirected logs and a bounded timeout.
+    """Run argv in its own process group with redirected logs and a bounded timeout."""
+    global owned_cleanup_unverified
+    if owned_cleanup_unverified:
+        raise RunnerCleanupUnverified("a previous owned process group has unverified cleanup")
 
-    Returns (returncode, timed_out, elapsed). On timeout the runner-owned group
-    gets SIGTERM, then SIGKILL after the grace period. Only that group is
-    signalled. Logs stream to files, so the child's exit code is never lost to
-    a blocked pipe.
-    """
     started = time.monotonic()
     timed_out = False
+    received_signal = None
+
+    def record_interrupt(signum, frame):
+        nonlocal received_signal
+        if received_signal is None:
+            received_signal = signum
+
+    def raise_if_interrupted():
+        if owned_stop_requested():
+            record_interrupt(signal.SIGTERM, None)
+        if received_signal is not None:
+            raise KeyboardInterrupt(f"runner received {signal.Signals(received_signal).name}")
+
     with open(stdout_path, "wb") as out, open(stderr_path, "wb") as err:
-        process = subprocess.Popen(
-            argv,
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=err,
-            start_new_session=True,
-            env=env,
-        )
-        # Keep the leader unreaped until all group inspection/signalling ends.
-        # Its PID then cannot be reused for an unrelated process group.
-        pgid = process.pid
-        previous_term = signal.getsignal(signal.SIGTERM)
+        previous_handlers = {}
+        try:
+            # A signal can arrive while Popen is starting. Record it without
+            # unwinding until the runner has the handle to its new group.
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                previous_handlers[sig] = signal.signal(sig, record_interrupt)
+            raise_if_interrupted()
+            process = subprocess.Popen(
+                argv,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                start_new_session=True,
+                env=env,
+            )
+            owned_cleanup_unverified = True
+            pgid = process.pid
 
-        def interrupted(signum, frame):
-            raise KeyboardInterrupt("runner received SIGTERM")
-
-        def cleanup():
-            # Ignore further interrupts only during bounded cleanup.
-            old_int = signal.signal(signal.SIGINT, signal.SIG_IGN)
-            old_term = signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            try:
-                cleanup_failed = False
-                def send(sig):
-                    nonlocal cleanup_failed
-                    try:
-                        _signal_group(pgid, sig)
-                    except (OSError, subprocess.SubprocessError, ValueError) as error:
-                        cleanup_failed = True
-                        err.write(f"runner: owned group cleanup failed: {error}\n".encode())
-                        err.flush()
-                send(signal.SIGTERM)
-                time.sleep(TERM_GRACE_SECONDS)
-                send(signal.SIGKILL)
+            def reap_verified_leader() -> int:
+                global owned_cleanup_unverified
                 try:
                     code = process.wait(timeout=TERM_GRACE_SECONDS)
-                    return code if code or not cleanup_failed else 1
-                except subprocess.TimeoutExpired:
-                    return None
-            finally:
-                signal.signal(signal.SIGINT, old_int)
-                signal.signal(signal.SIGTERM, old_term)
+                except (OSError, subprocess.SubprocessError) as error:
+                    raise RunnerCleanupUnverified(f"cannot reap verified leader of owned group {pgid}: {error}") from error
+                owned_cleanup_unverified = False
+                return code
 
-        signal.signal(signal.SIGTERM, interrupted)
-        try:
+            def cleanup() -> int:
+                # Keep the leader unreaped throughout signalling and probing so its
+                # PID cannot be reused for an unrelated process group. The signal
+                # handlers keep recording interrupts without unwinding cleanup.
+                try:
+                    _signal_group(pgid, signal.SIGTERM)
+                    time.sleep(TERM_GRACE_SECONDS)
+                    _signal_group(pgid, signal.SIGKILL)
+                    cleanup_deadline = time.monotonic() + TERM_GRACE_SECONDS
+                    while True:
+                        remaining = cleanup_deadline - time.monotonic()
+                        leader_done, live_members = _group_status(pgid, max(0.1, remaining))
+                        if leader_done and not live_members:
+                            return reap_verified_leader()
+                        if remaining <= 0:
+                            raise RunnerCleanupUnverified(f"owned group {pgid} did not stop")
+                        time.sleep(min(0.05, remaining))
+                except (OSError, subprocess.SubprocessError, ValueError) as error:
+                    raise RunnerCleanupUnverified(f"cannot verify cleanup of owned group {pgid}: {error}") from error
+
             deadline = time.monotonic() + timeout
-            while True:
-                # macOS Python 3.9 lacks os.waitid; ps observes the zombie
-                # leader without reaping it and keeps group ownership pinned.
-                listing = subprocess.run(
-                    ["ps", "-axo", "pid=,pgid=,stat="],
-                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    text=True, timeout=min(5.0, max(0.1, deadline - time.monotonic())),
-                    check=True,
-                ).stdout
-                members = []
-                leader_done = False
-                for line in listing.splitlines():
-                    pid_text, group_text, state = line.split()
-                    if int(group_text) != pgid:
-                        continue
-                    pid = int(pid_text)
-                    if pid == process.pid:
-                        leader_done = state.startswith("Z")
-                    elif not state.startswith("Z"):
-                        members.append(pid)
+            leader_done = False
+            live_members = []
+            probe_error = None
+            try:
+                while received_signal is None and not owned_stop_requested():
+                    # macOS Python 3.9 lacks os.waitid. Observe the zombie leader
+                    # with ps and keep group ownership pinned until the proof ends.
+                    leader_done, live_members = _group_status(
+                        pgid, min(5.0, max(0.1, deadline - time.monotonic()))
+                    )
+                    if leader_done:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        break
+                    time.sleep(min(0.1, remaining))
+            except (OSError, subprocess.SubprocessError, ValueError) as error:
+                probe_error = error
+                timed_out = time.monotonic() >= deadline
+            except BaseException:
+                cleanup()
+                raise
+
+            if leader_done and not live_members:
+                returncode = reap_verified_leader()
+            else:
+                returncode = cleanup()
                 if leader_done:
-                    if members:
-                        err.write(b"runner: owned descendants survived process exit\n")
-                        err.flush()
-                        leader_code = cleanup()
-                        returncode = leader_code if leader_code else 1
-                    else:
-                        returncode = process.wait(timeout=TERM_GRACE_SECONDS)
-                    break
-                if time.monotonic() >= deadline:
-                    timed_out = True
-                    returncode = cleanup()
-                    break
-                time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
-        except (OSError, subprocess.SubprocessError, ValueError) as error:
-            timed_out = time.monotonic() >= deadline
-            err.write(f"runner: exit probe failed: {error}\n".encode())
-            err.flush()
-            leader_code = cleanup()
-            returncode = leader_code if leader_code else 1
-        except BaseException:
-            cleanup()
-            raise
+                    err.write(b"runner: owned descendants survived process exit\n")
+                if probe_error is not None:
+                    err.write(f"runner: exit probe failed: {probe_error}\n".encode())
+                if (leader_done or probe_error is not None) and not returncode:
+                    returncode = 1
         finally:
-            signal.signal(signal.SIGTERM, previous_term)
+            for sig, previous in previous_handlers.items():
+                signal.signal(sig, previous)
+    raise_if_interrupted()
     return returncode, timed_out, time.monotonic() - started
 
 
@@ -1012,6 +1045,35 @@ def validate_host_defaults_receipt(text: str, label: str = "host stderr") -> lis
     return []
 
 
+def make_prefs_guard(state_dir: str | None = None) -> "prefs_guard.PrefsGuard":
+    """The runner's guard: the real Preferences folder, read-only, watching the earlier leak classes too."""
+    return prefs_guard.PrefsGuard(state_dir=state_dir, leak_classes=True)
+
+
+def ordinary_environment(output_dir: str) -> dict[str, str]:
+    """A scratch HOME, CFFIXED_USER_HOME and TMPDIR for ordinary test partitions.
+
+    Ordinary suites construct production modules (for example the app shell's module registry test), whose
+    isolated preference store lives under HOME. Under the real HOME that would create a directory in the
+    user's Application Support, so they get the same kind of scratch home the hosted partitions get.
+    """
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("DYLD_")}
+    for key in ("HOME", "CFFIXED_USER_HOME", "TMPDIR"):
+        directory = os.path.join(output_dir, "ordinary-scratch", key)
+        os.makedirs(directory, exist_ok=True)
+        environment[key] = directory
+    return environment
+
+
+def guard_findings(guard, label: str, *, begin: bool = False) -> list[str]:
+    """Run one guard step; every finding or guard error becomes a failure line."""
+    try:
+        findings = guard.snapshot() if begin else guard.check()
+    except prefs_guard.PrefsGuardError as error:
+        return [f"preferences guard ({label}): {error}"]
+    return [f"preferences guard ({label}): {line}" for line in findings]
+
+
 def _execute_partition(
     swift: str,
     package: str,
@@ -1070,7 +1132,7 @@ def _execute_partition(
     returncode, timed_out, elapsed = run_process(
         argv, cwd=package, timeout=max(0.001, deadline - time.monotonic()),
         stdout_path=stdout_log, stderr_path=stderr_log,
-        env=host.environment if hosted else None,
+        env=host.environment if hosted else ordinary_environment(output_dir),
     )
     result.returncode = returncode
     result.timed_out = timed_out
@@ -1115,8 +1177,14 @@ def run_package(
     partition_timeout: float | None = None,
     build_timeout: float = BUILD_TIMEOUT_SECONDS,
     discovery_timeout: float = DISCOVERY_TIMEOUT_SECONDS,
+    guard=None,
 ) -> RunnerResult:
-    """Build, discover, partition, run and validate one Swift package's tests."""
+    """Build, discover, partition, run and validate one Swift package's tests.
+
+    ``guard`` watches the real Preferences folder around every hosted launch (host activation and each
+    hosted partition). It is created from the real home only when the run contains hosted partitions;
+    tests pass a guard on a temporary directory. A guard finding fails the run.
+    """
     package = os.path.abspath(package)
     if not os.path.isfile(os.path.join(package, "Package.swift")):
         raise RunnerError(f"no Package.swift under {package!r}")
@@ -1185,15 +1253,53 @@ def run_package(
         return overall
 
     host = None
+    hosted_present = False
     try:
         partitions = order_partitions_for_execution(package, partitions)
-        hosted = [part for part in partitions if requires_appkit_host(package, part)]
-        if hosted:
-            host = prepare_appkit_host(swift, package, overall.output_dir, build_deadline, overall.host_setup)
+        hosted_present = any(requires_appkit_host(package, part) for part in partitions)
     except (RunnerError, OSError, UnicodeDecodeError) as error:
         overall.failures.append(f"AppKit host setup rejected: {error}")
         _write_manifest(overall)
         return overall
+    if hosted_present and guard is None:
+        guard = make_prefs_guard()
+    if not hosted_present:
+        guard = None
+
+    def finish_guard(label: str) -> list[str]:
+        lines = guard_findings(guard, label)
+        overall.failures.extend(lines)
+        return lines
+
+    if guard is not None:
+        drift = guard_findings(guard, "before the first hosted launch", begin=True)
+        if drift:
+            overall.failures.extend(drift)
+            _write_manifest(overall)
+            return overall
+    if hosted_present:
+        try:
+            host = prepare_appkit_host(swift, package, overall.output_dir, build_deadline, overall.host_setup)
+        except (RunnerError, OSError, UnicodeDecodeError) as error:
+            if owned_cleanup_unverified:
+                raise RunnerCleanupUnverified("host setup has unverified process cleanup") from error
+            overall.failures.append(f"AppKit host setup rejected: {error}")
+            finish_guard("host setup")
+            _write_manifest(overall)
+            return overall
+        except RunnerCleanupUnverified:
+            raise
+        except BaseException:
+            if owned_cleanup_unverified:
+                raise
+            # An interruption during setup or activation still checks the Preferences folder first.
+            for line in finish_guard("interrupted during host setup"):
+                print(f"swift-package-runner: FAIL: {line}", flush=True)
+            _write_manifest(overall)
+            raise
+        if finish_guard("host activation"):
+            _write_manifest(overall)
+            return overall
 
     for index, partition in enumerate(partitions, 1):
         print(
@@ -1201,16 +1307,38 @@ def run_package(
             f"({len(partition.ids)} tests); logs: {overall.output_dir}",
             flush=True,
         )
-        result = _execute_partition(
-            swift, package, partition, partition_timeout, overall.output_dir, index,
-            host=host if requires_appkit_host(package, partition) else None,
-        )
+        is_hosted = requires_appkit_host(package, partition)
+        try:
+            result = _execute_partition(
+                swift, package, partition, partition_timeout, overall.output_dir, index,
+                host=host if is_hosted else None,
+            )
+        except RunnerCleanupUnverified:
+            raise
+        except BaseException:
+            if owned_cleanup_unverified:
+                raise
+            # An interruption still checks the Preferences folder, and a finding is recorded
+            # before the interruption propagates.
+            if guard is not None:
+                for line in finish_guard(f"interrupted {partition.name}"):
+                    print(f"swift-package-runner: FAIL: {line}", flush=True)
+                _write_manifest(overall)
+            raise
+        if is_hosted and guard is not None:
+            lines = guard_findings(guard, partition.name)
+            result.failures.extend(lines)
+            if lines:
+                result.ok = False
         overall.partitions.append(result)
         print(
             f"swift-package-runner: END {index}/{len(partitions)} {partition.name}: "
             f"{'PASS' if result.ok else 'FAIL'} ({result.duration_seconds:.1f}s)",
             flush=True,
         )
+    if guard is not None:
+        # Ordinary partitions run after the hosted ones, so one last check covers the whole run.
+        finish_guard("after the last partition")
     overall.ok = all(partition.ok for partition in overall.partitions) and not overall.failures
     _write_manifest(overall)
     return overall
@@ -1294,7 +1422,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             output_dir=args.output_dir,
             partition_timeout=args.timeout,
         )
-    except RunnerError as error:
+    except (RunnerError, RunnerCleanupUnverified) as error:
         print(f"swift-package-runner: FAIL: {error}", file=sys.stderr)
         return 1
 

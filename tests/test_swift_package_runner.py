@@ -361,6 +361,86 @@ def test_run_process_times_out_and_signals_only_its_owned_group(tmp_path: Path) 
                 pass
 
 
+@pytest.mark.parametrize("use_stop_file", [False, True], ids=["signals", "stop-file"])
+def test_run_process_interrupt_during_spawn_stops_term_ignoring_descendant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, use_stop_file: bool,
+) -> None:
+    child_pid_path = tmp_path / "child.pid"
+    stop_file = tmp_path / "stop"
+    child_source = (
+        "import os, signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "with open(sys.argv[1] + '.new', 'w') as handle:\n"
+        "    handle.write(str(os.getpid()))\n"
+        "os.replace(sys.argv[1] + '.new', sys.argv[1])\n"
+        "time.sleep(30)\n"
+    )
+    leader_source = (
+        "import signal, subprocess, sys, time\n"
+        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+        "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]])\n"
+        "time.sleep(30)\n"
+    )
+    command = [sys.executable, "-c", leader_source, child_source, str(child_pid_path)]
+    original_popen = runner.subprocess.Popen
+    leader = None
+
+    def interrupt_before_spawn_returns(argv, *args, **kwargs):
+        nonlocal leader
+        process = original_popen(argv, *args, **kwargs)
+        if argv == command:
+            leader = process
+            deadline = time.monotonic() + 5
+            while not child_pid_path.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert child_pid_path.exists(), "descendant never installed its TERM handler"
+            if use_stop_file:
+                stop_file.touch()
+            else:
+                os.kill(os.getpid(), signal.SIGINT)
+                os.kill(os.getpid(), signal.SIGTERM)
+        return process
+
+    monkeypatch.setattr(runner.subprocess, "Popen", interrupt_before_spawn_returns)
+    monkeypatch.setattr(runner, "TERM_GRACE_SECONDS", 0.5)
+    monkeypatch.setattr(runner, "owned_stop_requested", stop_file.exists)
+    try:
+        interrupt = "SIGTERM" if use_stop_file else "SIGINT"
+        with pytest.raises(KeyboardInterrupt, match=f"received {interrupt}"):
+            runner.run_process(command, str(tmp_path), 10, str(tmp_path / "out"), str(tmp_path / "err"))
+        child_pid = int(child_pid_path.read_text())
+        state = subprocess.run(
+            ["ps", "-p", str(child_pid), "-o", "stat="], capture_output=True, text=True, timeout=2,
+        ).stdout.strip()
+        assert not state or state.startswith("Z")
+        assert leader is not None and leader.returncode == 0
+        assert not runner.owned_cleanup_unverified
+    finally:
+        if leader is not None and leader.returncode is None:
+            try:
+                os.killpg(leader.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            leader.wait(timeout=2)
+
+
+def test_run_process_refuses_to_certify_cleanup_when_group_probe_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_probe(pgid, timeout):
+        raise subprocess.CalledProcessError(1, ["ps"])
+
+    monkeypatch.setattr(runner, "owned_cleanup_unverified", False)
+    monkeypatch.setattr(runner, "_group_status", fail_probe)
+    monkeypatch.setattr(runner, "TERM_GRACE_SECONDS", 0.1)
+    with pytest.raises(runner.RunnerCleanupUnverified, match="cannot verify cleanup of owned group"):
+        runner.run_process(
+            [sys.executable, "-c", "import time; time.sleep(30)"],
+            str(tmp_path), 2, str(tmp_path / "out"), str(tmp_path / "err"),
+        )
+    assert runner.owned_cleanup_unverified
+
+
 @pytest.mark.parametrize(
     "probe_failure",
     [
@@ -1041,10 +1121,259 @@ def test_run_package_executes_hosted_first_after_preflight(tmp_path: Path, monke
     monkeypatch.setattr(runner, "build_partitions", lambda discovered, mode: canonical)
     monkeypatch.setattr(runner, "prepare_appkit_host", prepare)
     monkeypatch.setattr(runner, "_execute_partition", execute)
-    result = runner.run_package(str(package), "suites", output_dir=str(tmp_path / "logs"))
+    result = runner.run_package(str(package), "suites", output_dir=str(tmp_path / "logs"),
+                                guard=quiet_guard(tmp_path / "prefs"))
     assert result.ok, result.failures
     assert calls[0] == "preflight"
     expected = runner.order_partitions_for_execution(str(package), canonical)
     assert len(calls[1:]) == len(expected)
     assert all(actual is wanted for actual, wanted in zip(calls[1:], expected))
     assert [part.name for part in result.partitions] == [part.name for part in expected]
+
+
+# MARK: - Preferences guard around hosted launches
+
+def quiet_guard(directory: Path, **kwargs) -> "runner.prefs_guard.PrefsGuard":
+    """A guard on a temporary Preferences directory with no waiting; never the real folder."""
+    root = directory / "Preferences"
+    (root / "ByHost").mkdir(parents=True, exist_ok=True)
+    return runner.prefs_guard.PrefsGuard(root, directory / "state", leak_classes=True, min_wait=0.0, window=0.5,
+                                         step=0.5, sleep=lambda _: None, **kwargs)
+
+
+def guarded_hosted_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, guard, execute):
+    package = tmp_path / runner.HOSTED_PACKAGE
+    package.mkdir()
+    (package / "Package.swift").write_text("// fixture\n")
+    suite = HOSTED_SUITE_NAMES[0]
+    ids = [suite + "/testFirst()"]
+    canonical = runner.build_partitions(ids, "suites")
+
+    def fake_process(argv, cwd, timeout, stdout_path, stderr_path, **kwargs):
+        Path(stdout_path).write_text("\n".join(ids) if "list" in argv else "")
+        Path(stderr_path).write_text("")
+        return 0, False, 0.01
+
+    monkeypatch.setattr(runner, "run_process", fake_process)
+    monkeypatch.setattr(runner, "build_partitions", lambda discovered, mode: canonical)
+    monkeypatch.setattr(runner, "prepare_appkit_host", lambda *args: object())
+    monkeypatch.setattr(runner, "_execute_partition", execute)
+    return runner.run_package(str(package), "suites", output_dir=str(tmp_path / "logs"), guard=guard)
+
+
+def leaking_execute(guard_root: Path, *, timed_out: bool = False, interrupt: bool = False):
+    def execute(swift, package, partition, timeout, output_dir, index, *, host=None):
+        (guard_root / "dev.harflow.m12fixture.leaked.plist").write_bytes(b"leak")
+        if interrupt:
+            raise KeyboardInterrupt
+        result = runner.PartitionResult(partition.name, partition.filter_expression, len(partition.ids), ok=not timed_out)
+        result.timed_out = timed_out
+        if timed_out:
+            result.failures.append("partition timed out")
+        return result
+    return execute
+
+
+def test_guard_finding_fails_a_hosted_partition_after_a_normal_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+    result = guarded_hosted_run(tmp_path, monkeypatch, guard, leaking_execute(guard.root))
+    assert not result.ok
+    assert any("dev.harflow.m12fixture.leaked.plist" in failure
+               for partition in result.partitions for failure in partition.failures)
+
+
+def test_guard_finding_still_fails_after_a_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+    result = guarded_hosted_run(tmp_path, monkeypatch, guard, leaking_execute(guard.root, timed_out=True))
+    assert not result.ok
+    failures = [failure for partition in result.partitions for failure in partition.failures]
+    assert any("timed out" in failure for failure in failures)
+    assert any("preferences guard" in failure for failure in failures)
+
+
+def test_guard_finding_is_recorded_before_an_interruption_propagates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+    with pytest.raises(KeyboardInterrupt):
+        guarded_hosted_run(tmp_path, monkeypatch, guard, leaking_execute(guard.root, interrupt=True))
+    manifest = json.loads((tmp_path / "logs" / "manifest.json").read_text())
+    assert not manifest["passed"]
+    assert any("preferences guard" in failure and "dev.harflow.m12fixture.leaked.plist" in failure
+               for failure in manifest["failures"])
+
+
+def test_guard_drift_from_a_previous_run_blocks_the_next_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+    guard.snapshot()
+    guard.check()
+    (guard.root / "dev.harflow.late.plist").write_bytes(b"late")
+    calls = []
+
+    def execute(*args, **kwargs):
+        calls.append(1)
+        raise AssertionError("no launch is allowed after drift")
+
+    result = guarded_hosted_run(tmp_path, monkeypatch, guard, execute)
+    assert not result.ok and not calls
+    assert any("late write by a previous run" in failure for failure in result.failures)
+
+
+def test_guard_new_leak_class_file_fails_the_partition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+
+    def execute(swift, package, partition, timeout, output_dir, index, *, host=None):
+        (guard.root / "TaskChromeFixture-abc.plist").write_bytes(b"x")
+        return runner.PartitionResult(partition.name, partition.filter_expression, len(partition.ids), ok=True)
+
+    result = guarded_hosted_run(tmp_path, monkeypatch, guard, execute)
+    assert not result.ok
+
+
+def test_guard_error_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+    guard.root = tmp_path / "missing"
+    result = guarded_hosted_run(tmp_path, monkeypatch, guard,
+                                lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not launch")))
+    assert not result.ok
+    assert any("preferences guard" in failure for failure in result.failures)
+
+
+def test_ordinary_packages_do_not_create_a_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "make_prefs_guard", lambda *a, **k: (_ for _ in ()).throw(AssertionError("guard created")))
+    fake = make_fake_swift(tmp_path / "ordinary", "success")
+    result = runner.run_package(str(fake.parent / "package"), "suites", swift=str(fake), partition_timeout=2)
+    assert result.ok, result.failures
+
+
+# MARK: - Guard coverage of activation, setup, interruption and the final check
+
+def hosted_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare, execute=None):
+    package = tmp_path / runner.HOSTED_PACKAGE
+    package.mkdir()
+    (package / "Package.swift").write_text("// fixture\n")
+    ids = [HOSTED_SUITE_NAMES[0] + "/testFirst()", NORMAL]
+    canonical = runner.build_partitions(ids, "suites")
+
+    def fake_process(argv, cwd, timeout, stdout_path, stderr_path, **kwargs):
+        Path(stdout_path).write_text("\n".join(ids) if "list" in argv else "")
+        Path(stderr_path).write_text("")
+        return 0, False, 0.01
+
+    def default_execute(swift, package, partition, timeout, output_dir, index, *, host=None):
+        return runner.PartitionResult(partition.name, partition.filter_expression, len(partition.ids), ok=True)
+
+    monkeypatch.setattr(runner, "run_process", fake_process)
+    monkeypatch.setattr(runner, "build_partitions", lambda discovered, mode: canonical)
+    monkeypatch.setattr(runner, "prepare_appkit_host", prepare)
+    monkeypatch.setattr(runner, "_execute_partition", execute or default_execute)
+    return package
+
+
+def test_guard_finding_at_host_activation_stops_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+    launched = []
+
+    def prepare(*args):
+        (guard.root / "dev.harflow.testhost.activation.plist").write_bytes(b"x")
+        return object()
+
+    package = hosted_package(tmp_path, monkeypatch, prepare,
+                             lambda *a, **k: launched.append(1) or (_ for _ in ()).throw(AssertionError("launched")))
+    result = runner.run_package(str(package), "suites", output_dir=str(tmp_path / "logs"), guard=guard)
+    assert not result.ok and not launched
+    assert any("host activation" in failure and "dev.harflow.testhost.activation.plist" in failure
+               for failure in result.failures)
+
+
+def test_guard_checks_after_a_host_setup_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+
+    def prepare(*args):
+        (guard.root / "dev.harflow.testhost.partial.plist").write_bytes(b"x")
+        raise runner.RunnerError("activation failed")
+
+    package = hosted_package(tmp_path, monkeypatch, prepare)
+    result = runner.run_package(str(package), "suites", output_dir=str(tmp_path / "logs"), guard=guard)
+    assert not result.ok
+    assert any("host setup rejected" in failure for failure in result.failures)
+    assert any("dev.harflow.testhost.partial.plist" in failure for failure in result.failures)
+
+
+def test_guard_checks_when_host_setup_is_interrupted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+
+    def prepare(*args):
+        (guard.root / "dev.harflow.testhost.interrupted.plist").write_bytes(b"x")
+        raise KeyboardInterrupt
+
+    package = hosted_package(tmp_path, monkeypatch, prepare)
+    with pytest.raises(KeyboardInterrupt):
+        runner.run_package(str(package), "suites", output_dir=str(tmp_path / "logs"), guard=guard)
+    manifest = json.loads((tmp_path / "logs" / "manifest.json").read_text())
+    assert not manifest["passed"]
+    assert any("dev.harflow.testhost.interrupted.plist" in failure for failure in manifest["failures"])
+
+
+@pytest.mark.parametrize("stage", ["host setup", "partition"])
+def test_unverified_cleanup_leaves_guard_snapshot_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str,
+) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+
+    def unverified(*args, **kwargs):
+        raise runner.RunnerCleanupUnverified("group still live")
+
+    def premature_check(*args, **kwargs):
+        pytest.fail("preferences checked without proof that the test processes stopped")
+
+    prepare = unverified if stage == "host setup" else lambda *args: object()
+    execute = unverified if stage == "partition" else None
+    package = hosted_package(tmp_path, monkeypatch, prepare, execute)
+    original_check = guard.check
+    checks = []
+
+    def check():
+        checks.append(True)
+        if stage == "partition" and len(checks) == 1:
+            return original_check()  # Successful setup still checks activation.
+        premature_check()
+
+    monkeypatch.setattr(guard, "check", check)
+    with pytest.raises(runner.RunnerCleanupUnverified, match="group still live"):
+        runner.run_package(str(package), "suites", output_dir=str(tmp_path / "logs"), guard=guard)
+    assert len(checks) == (1 if stage == "partition" else 0)
+
+
+def test_final_check_catches_a_write_by_an_ordinary_partition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    guard = quiet_guard(tmp_path / "prefs")
+
+    def execute(swift, package, partition, timeout, output_dir, index, *, host=None):
+        if host is None:
+            (guard.root / "dev.harflow.mac.check.plist").write_bytes(b"x")
+        return runner.PartitionResult(partition.name, partition.filter_expression, len(partition.ids), ok=True)
+
+    package = hosted_package(tmp_path, monkeypatch, lambda *a: object(), execute)
+    result = runner.run_package(str(package), "suites", output_dir=str(tmp_path / "logs"), guard=guard)
+    assert not result.ok
+    assert any("after the last partition" in failure and "dev.harflow.mac.check.plist" in failure for failure in result.failures)
+
+
+def test_ordinary_partitions_run_under_a_scratch_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = make_fake_swift(tmp_path / "scratch-home", "success")
+    seen = []
+    original = runner.run_process
+
+    def spy(argv, cwd, timeout, stdout_path, stderr_path, env=None):
+        if "--event-stream-output-path" in argv:
+            seen.append(env)
+        return original(argv, cwd, timeout, stdout_path, stderr_path, env=env)
+
+    monkeypatch.setattr(runner, "run_process", spy)
+    logs = tmp_path / "logs"
+    result = runner.run_package(str(fake.parent / "package"), "suites", swift=str(fake), partition_timeout=2,
+                                output_dir=str(logs))
+    assert result.ok, result.failures
+    assert seen and all(env is not None for env in seen)
+    for env in seen:
+        for key in ("HOME", "CFFIXED_USER_HOME", "TMPDIR"):
+            assert env[key].startswith(str(logs / "ordinary-scratch")), (key, env[key])
+        assert env["HOME"] != os.path.expanduser("~")

@@ -44,6 +44,34 @@ success. These operations do not need a broader sandbox temp-directory allowance
 
 Temporary HOME does not by itself establish application-preference isolation. On the S02 macOS 26.6.2 host, Foundation resolved the scratch home but did not read the preseeded scratch preferences, including notification flags. Before launching a development app, verify the effective preference domain and notification settings as well as the managed engine root. Use a separate test bundle identity without URL schemes, and do not write owner preferences without explicit authorization. See the [S02 fixture evidence](migration-receipts/S02-fixture.md).
 
+### Preference isolation
+
+cfprefsd ignores `HOME` and `CFFIXED_USER_HOME`, so any launch that writes `UserDefaults.standard` writes into the real `~/Library/Preferences` whatever the harness sets. The app therefore decides its preference store once per process from its identity, in `PreferenceIsolation` (HfRepository). This is what is implemented:
+
+- `dev.harflow.mac` uses `UserDefaults.standard`, unchanged.
+- Every other bundle identifier, and a missing one, keeps its settings, the agent usage counts and the interaction notification ledger in an absolute-path suite at `<HOME>/Library/Application Support/<bundle id>/isolated-preferences.plist` (directory mode 0700), and `@AppStorage` is pointed at the same suite with `.defaultAppStorage` on each scene root. This covers Check builds (`dev.harflow.mac.check`), benchmark and fixture copies, test hosts and the XCTest runner. A Check build uses the new path for its settings from now on; its old `dev.harflow.mac.check.plist` values are not migrated and are not read.
+- There is no environment switch. An isolated identity needs an absolute `HOME`; a missing or relative one, an uncreatable directory or an unopenable suite stops the app at startup rather than falling back to `.standard`.
+- An isolated identity also adds `ApplePersistenceIgnoreState=YES` and `NSQuitAlwaysKeepsWindows=NO` to the argument domain, and clears the main and Settings windows' frame autosave name and every split view's autosave name. The clearing is applied when the window appears and again when it becomes key, resizes, moves or closes, so a reused Settings window stays cleared. The production identity is untouched.
+- The isolated main window uses an AppKit sidebar split without an autosave name. SwiftUI’s `NavigationSplitView` assigns the AppKit split a scene-derived autosave name during construction, before the window clearing can prevent a write to standard preferences. The shipped identity still uses `NavigationSplitView`.
+- Argument-domain values still win over the suite: launch with `-notifyOnFinish '<false/>'` (the XML form, which yields a Boolean; a plain `NO` yields a string that the Boolean read rejects).
+- Views mounted directly in hosted tests (`RedesignHost` and the other host roots) set a scratch `.defaultAppStorage`; a test that needs a value passes its own.
+- The guarded runner gives ordinary (non-hosted) test partitions a scratch `HOME`, `CFFIXED_USER_HOME` and `TMPDIR` under its output directory, as it does for the hosted ones, so a suite that builds the production modules (the app shell's module registry test) creates its isolated store there and not under the real `~/Library/Application Support`. The package build and test discovery still run with the real environment.
+
+Running the tests outside the runner (plain `swift test`, or an Xcode test plan) uses the real `HOME`, so the production-module tests create `~/Library/Application Support/<xctest bundle id>/isolated-preferences.plist` there; the guarded runner is the supported path.
+
+The fresh isolated Release fixture passed its post-exit Preferences checks after sidebar collapse and expansion, divider movement, window sizing, Settings, a Graph-to-Parallel switch, and closing and reopening the main window in the same process. These checks cover the unnamed AppKit split used by isolated identities. The menu bar extra still needs its own fixture check. `NSOpenPanel` can write `NSNav*` keys into the identity's real domain, and folder selection remains outside the fixture checks. The guard below detects matching preference files if a later fixture exercises that path.
+
+`scripts/prefs_guard.py` is a read-only detector, not a proof. It records every `*.plist` whose name contains `harflow` in `~/Library/Preferences` and `ByHost` (the real home comes from the password database, not `$HOME`), then, after the launched process tree has been reaped, waits at least 2 seconds and observes for 5 seconds in 0.5 second steps. It fails on any new, changed or removed entry seen at any read, and when the last two reads disagree. Bounded observation is detection evidence: a write after the window is not seen until the next snapshot. The guard never writes, deletes or restores anything under Preferences, never talks to cfprefsd and never repairs a leak.
+
+Two production policies, both by design:
+
+- Within a run, any change to `dev.harflow.mac*`, including `ByHost`, fails the run as an unattributed concurrent change, exactly as a test identity does. A guarded hosted runner run therefore also fails if the shipped app writes its preferences while it runs; do not use Harflow during a measurement or test run.
+- Between runs, the persisted post-check snapshot (kept per configuration under `<state>/strict` and `<state>/leak`; `HARFLOW_PREFS_GUARD_STATE`, default `~/Library/Caches/dev.harflow.prefs-guard`) is compared at the next snapshot and fails on drift as a late write by a previous run, except for the shipped identity's own files (`dev.harflow.mac.plist` and its ByHost copies), because the owner legitimately uses the shipped app between runs. `dev.harflow.mac.check` and every test identity are never excepted. After reviewing a drift, delete the named `post.json` by hand. A stored snapshot for another root or configuration is a guard error.
+
+`python3 scripts/prefs_guard.py selftest` and `tests/test_prefs_guard.py` exercise the guard on temporary directories only.
+
+`scripts/test-swift-package.py` runs the guard around host activation and after each hosted partition, plus one final check after the last partition (ordinary partitions run after the hosted ones). This costs about 7 seconds per hosted partition. It also fails on any new file whose name is a bare UUID or starts with `Hf`, `TaskChromeFixture-` or `LoadingHandoffHostedTests-`, and its verdict folds the guard result in, including after a timeout, a host setup failure or an interruption. `scripts/profile-monitor.py` uses the same module around each launch, checked after the process is reaped even when the observation is interrupted.
+
 ## Swift Testing runner
 
 `scripts/test-swift-package.py` builds once, discovers target-qualified function IDs with

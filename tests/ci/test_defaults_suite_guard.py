@@ -14,7 +14,12 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCAN_ROOTS = ("macos", "scripts/support")
-ALLOWED = {"macos/HfFoundation/HfUtilities/Sources/HfTestUtilities/ScratchDefaults.swift"}
+ALLOWED = {
+    "macos/HfFoundation/HfUtilities/Sources/HfTestUtilities/ScratchDefaults.swift",
+    "macos/HfCore/HfRepository/Sources/HfRepository/Support/PreferenceIsolation.swift",
+}
+PREFERENCE_ISOLATION = ROOT / "macos/HfCore/HfRepository/Sources/HfRepository/Support/PreferenceIsolation.swift"
+PROJECT = ROOT / "macos/Harflow.xcodeproj/project.pbxproj"
 
 PATTERNS = {
     "suite initializer": re.compile(r"\b(?:NS)?UserDefaults\s*(?:\.\s*init)?\s*\(\s*suiteName"),
@@ -75,6 +80,21 @@ def test_no_named_defaults_suites_outside_the_scratch_helper():
         if found:
             offenders[relative] = found
     assert not offenders, f"Use ScratchDefaults from HfTestUtilities instead: {offenders}"
+
+
+def test_exactly_the_scratch_helper_and_the_preference_isolation_are_allowlisted():
+    assert ALLOWED == {
+        "macos/HfFoundation/HfUtilities/Sources/HfTestUtilities/ScratchDefaults.swift",
+        "macos/HfCore/HfRepository/Sources/HfRepository/Support/PreferenceIsolation.swift",
+    }
+
+
+def test_the_production_identity_constant_matches_the_app_target():
+    source = PREFERENCE_ISOLATION.read_text(encoding="utf-8")
+    constant = re.search(r'productionBundleIdentifier\s*=\s*"([^"]+)"', source)
+    assert constant, "productionBundleIdentifier was not found"
+    identifiers = set(re.findall(r"PRODUCT_BUNDLE_IDENTIFIER\s*=\s*([^;\s]+);", PROJECT.read_text(encoding="utf-8")))
+    assert identifiers == {constant.group(1)}, (identifiers, constant.group(1))
 
 
 def test_the_appkit_test_host_never_writes_defaults():

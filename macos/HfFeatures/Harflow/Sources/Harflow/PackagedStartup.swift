@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import HfRepository
 import MonitorCore
 import SwiftUI
 
@@ -14,7 +15,12 @@ public enum HarflowEntryPoint {
             let result = PackagedStartup.check()
             FileHandle.standardOutput.write(result.output)
             return result.status
-        }, launch: { HarflowApp.main() }) {
+        }, launch: {
+            // Resolve the preference identity before any scene renders; a non-production identity
+            // also stops AppKit from restoring or recording window state.
+            PreferenceIsolation.current.applyRestorationSettings()
+            HarflowApp.main()
+        }) {
             exit(status)
         }
     }

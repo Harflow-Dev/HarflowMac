@@ -21,54 +21,91 @@ import platform
 import plistlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import uuid
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import prefs_guard  # noqa: E402  (read-only guard on the real Preferences folder)
 
-def observe(binary: Path, home: Path, output: Path, seconds: float, sample: bool) -> dict:
+
+class PreferencesGuardFailure(Exception):
+    """A launch changed, or the guard could not observe, the real Preferences folder."""
+
+
+def post_check(guard, output: Path) -> list:
+    """Check the real Preferences folder after the launch is reaped; persist and print any finding."""
+    try:
+        findings = guard.check()
+    except prefs_guard.PrefsGuardError as error:
+        findings = [f'guard error: {error}']
+    try:
+        (output / 'preferences-guard.json').write_text(json.dumps({'findings': findings}, indent=2) + '\n')
+    except OSError:
+        pass
+    for finding in findings:
+        print(f'preferences guard: FAIL: {finding}', file=sys.stderr)
+    return findings
+
+
+def observe(binary: Path, home: Path, output: Path, seconds: float, sample: bool, guard=None) -> dict:
     env = {key: value for key, value in os.environ.items() if not key.startswith(('HARFLOW_', 'PB_'))}
     env.update(HOME=str(home), HARFLOW_MONITOR_METRICS='1')
     command = [str(binary), '-toolDirectory', str(home / '.local/bin'),
-               '-notifyOnFinish', 'NO', '-openWindowOnStart', 'YES']
+               '-notifyOnFinish', '<false/>', '-openWindowOnStart', '<true/>']
+    if guard is not None:
+        try:
+            drift = guard.snapshot()
+        except prefs_guard.PrefsGuardError as error:
+            raise PreferencesGuardFailure(f'preferences guard: {error}') from error
+        if drift:
+            raise PreferencesGuardFailure('preferences guard: ' + '; '.join(drift))
     rows = []
     start = time.monotonic()
     started_monotonic_ns = time.monotonic_ns()
-    with (output / 'stdout.log').open('wb') as stdout, (output / 'stderr.jsonl').open('wb') as stderr:
-        process = subprocess.Popen(command, env=env, stdout=stdout, stderr=stderr)
-        alive_at_end = False
-        try:
-            if sample:
-                time.sleep(min(2.0, seconds / 2))
-                if process.poll() is None:
-                    with (output / 'sample-command.log').open('wb') as log:
-                        capture = subprocess.run(['/usr/bin/sample', str(process.pid),
-                                                  str(max(1, int(seconds))), '10', '-file',
-                                                  str(output / 'stacks.txt')], stdout=log, stderr=log)
-                    sample_exit = capture.returncode
+    guard_findings = []
+    try:
+        with (output / 'stdout.log').open('wb') as stdout, (output / 'stderr.jsonl').open('wb') as stderr:
+            process = subprocess.Popen(command, env=env, stdout=stdout, stderr=stderr)
+            alive_at_end = False
+            try:
+                if sample:
+                    time.sleep(min(2.0, seconds / 2))
+                    if process.poll() is None:
+                        with (output / 'sample-command.log').open('wb') as log:
+                            capture = subprocess.run(['/usr/bin/sample', str(process.pid),
+                                                      str(max(1, int(seconds))), '10', '-file',
+                                                      str(output / 'stacks.txt')], stdout=log, stderr=log)
+                        sample_exit = capture.returncode
+                    else:
+                        sample_exit = None
                 else:
-                    sample_exit = None
-            else:
-                while process.poll() is None and time.monotonic() - start < seconds:
-                    result = subprocess.run(['/bin/ps', '-o', 'rss=', '-p', str(process.pid)],
-                                            capture_output=True, text=True)
-                    value = result.stdout.strip()
-                    if result.returncode == 0 and value.isdigit():
-                        rows.append({'elapsed_ms': (time.monotonic() - start) * 1000,
-                                     'rss_bytes': int(value) * 1024})
-                    time.sleep(.1)
-            alive_at_end = process.poll() is None
-            natural_exit = process.poll()
-        finally:
-            # Popen owns exactly this PID; never use pkill, bundle matching, or a process group.
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)
-    result = {'pid': process.pid, 'started_monotonic_ns': started_monotonic_ns,
+                    while process.poll() is None and time.monotonic() - start < seconds:
+                        result = subprocess.run(['/bin/ps', '-o', 'rss=', '-p', str(process.pid)],
+                                                capture_output=True, text=True)
+                        value = result.stdout.strip()
+                        if result.returncode == 0 and value.isdigit():
+                            rows.append({'elapsed_ms': (time.monotonic() - start) * 1000,
+                                         'rss_bytes': int(value) * 1024})
+                        time.sleep(.1)
+                alive_at_end = process.poll() is None
+                natural_exit = process.poll()
+            finally:
+                # Popen owns exactly this PID; never use pkill, bundle matching, or a process group.
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+    finally:
+        # After the launched process is reaped, also when the observation was interrupted or failed.
+        if guard is not None:
+            guard_findings = post_check(guard, output)
+    result = {'preferences_guard_findings': guard_findings,
+              'pid': process.pid, 'started_monotonic_ns': started_monotonic_ns,
               'observation_ms': (time.monotonic() - start) * 1000,
               'alive_at_observation_end': alive_at_end, 'natural_exit_code': natural_exit,
               'observed_peak_rss_bytes': max((row['rss_bytes'] for row in rows), default=None),
@@ -93,6 +130,8 @@ def observe(binary: Path, home: Path, output: Path, seconds: float, sample: bool
     if sample:
         result['sample_exit_code'] = sample_exit
     (output / 'metrics.json').write_text(json.dumps(result, indent=2) + '\n')
+    if guard_findings:
+        raise PreferencesGuardFailure('preferences guard: ' + '; '.join(guard_findings))
     return result
 
 
@@ -143,11 +182,16 @@ def main() -> None:
         binary = private_app / 'Contents/MacOS' / info['CFBundleExecutable']
         normal = output / 'observation'
         normal.mkdir()
-        observe(binary, home, normal, args.seconds, False)
-        if args.sample:
-            sampled = output / 'sampling'
-            sampled.mkdir()
-            observe(binary, home, sampled, args.seconds, True)
+        guard = prefs_guard.PrefsGuard(leak_classes=False)
+        try:
+            observe(binary, home, normal, args.seconds, False, guard)
+            if args.sample:
+                sampled = output / 'sampling'
+                sampled.mkdir()
+                observe(binary, home, sampled, args.seconds, True, guard)
+        except PreferencesGuardFailure as error:
+            print(str(error), file=sys.stderr)
+            raise SystemExit(1) from error
         (output / 'environment.json').write_text(json.dumps({
             'platform': platform.platform(), 'source_app': str(app),
             'fixture_home': str(home), 'bundle_identifier': identifier,

@@ -18,6 +18,7 @@
 
 import AppKit
 import HfCommon
+import HfRepository
 import SwiftUI
 
 // MARK: - MainWindowSceneRoot
@@ -65,8 +66,30 @@ enum MainWindowConfigurator {
 
     /// Applies the full-screen fix to the main window.
     @MainActor
-    static func configure(_ window: NSWindow) {
+    static func configure(_ window: NSWindow, isolated: Bool = PreferenceIsolation.current.isIsolated) {
         window.collectionBehavior = fullScreenCollectionBehavior(window.collectionBehavior)
+        disableFrameAutosave(in: window, isolated: isolated)
+    }
+
+    /// For a non-production identity, clears the window's frame autosave name and every split view's autosave
+    /// name in its view tree, so AppKit stops writing `NSWindow Frame …` and `NSSplitView Subview Frames …` keys
+    /// into the identity's real preferences domain. The shipped identity is left untouched.
+    @MainActor
+    static func disableFrameAutosave(in window: NSWindow, isolated: Bool) {
+        guard isolated else { return }
+        if !window.frameAutosaveName.isEmpty {
+            _ = window.setFrameAutosaveName("")
+        }
+        for splitView in splitViews(in: window.contentView) where !(splitView.autosaveName ?? "").isEmpty {
+            splitView.autosaveName = nil
+        }
+    }
+
+    @MainActor
+    private static func splitViews(in root: NSView?) -> [NSSplitView] {
+        guard let root else { return [] }
+        let own = (root as? NSSplitView).map { [$0] } ?? []
+        return own + root.subviews.flatMap { splitViews(in: $0) }
     }
 }
 
@@ -76,22 +99,70 @@ enum MainWindowConfigurator {
 /// exists and apply `MainWindowConfigurator.configure(_:)` to it, exactly once.
 struct MainWindowConfiguratorView: NSViewRepresentable {
 
+    /// Whether the window also gets the full-screen collection-behaviour fix. The Settings window only
+    /// needs its autosave names cleared.
+    var appliesFullScreenFix = true
+
     func makeNSView(context: Context) -> ConfiguringNSView {
-        ConfiguringNSView()
+        ConfiguringNSView(appliesFullScreenFix: appliesFullScreenFix)
     }
 
     func updateNSView(_ nsView: ConfiguringNSView, context: Context) {}
 
     /// `viewDidMoveToWindow` can fire more than once (e.g. the view is removed and re-added to the
     /// hierarchy), so `didConfigure` makes the fix idempotent rather than reapplying it every time.
+    /// For a non-production identity SwiftUI may set the autosave names again after the first pass, so
+    /// the clearing is re-applied when the window becomes key, resizes, moves or closes, and the observers
+    /// are removed only when this view is deallocated.
     final class ConfiguringNSView: NSView {
+        private let appliesFullScreenFix: Bool
         private var didConfigure = false
+        private var observers: [NSObjectProtocol] = []
+
+        init(appliesFullScreenFix: Bool) {
+            self.appliesFullScreenFix = appliesFullScreenFix
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+        isolated deinit { removeObservers() }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window, !didConfigure else { return }
-            MainWindowConfigurator.configure(window)
+            if appliesFullScreenFix {
+                MainWindowConfigurator.configure(window)
+            } else {
+                MainWindowConfigurator.disableFrameAutosave(in: window, isolated: PreferenceIsolation.current.isIsolated)
+            }
             didConfigure = true
+            observeIfIsolated(window)
+        }
+
+        private func observeIfIsolated(_ window: NSWindow) {
+            guard PreferenceIsolation.current.isIsolated, observers.isEmpty else { return }
+            let center = NotificationCenter.default
+            // The window is held weakly. The observers stay until this view goes away, so a reused window (the
+            // Settings window is closed and reopened, not recreated) stays cleared after a close.
+            let names: [Notification.Name] = [
+                NSWindow.didBecomeKeyNotification, NSWindow.didResizeNotification,
+                NSWindow.didMoveNotification, NSWindow.willCloseNotification
+            ]
+            for name in names {
+                observers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak window] _ in
+                    MainActor.assumeIsolated {
+                        guard let window else { return }
+                        MainWindowConfigurator.disableFrameAutosave(in: window, isolated: true)
+                    }
+                })
+            }
+        }
+
+        private func removeObservers() {
+            for observer in observers { NotificationCenter.default.removeObserver(observer) }
+            observers.removeAll()
         }
     }
 }

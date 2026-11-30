@@ -438,10 +438,9 @@ public final class MainWindowCoordinator: MainWindowNavigationCoordinator {
 
     // MARK: - ViewCoordinator
     
-    /// The main window's whole `NavigationSplitView`, per this dispatch's own instruction — not just
-    /// the sidebar any more.
+    /// Mounts the main window's navigation shell.
     public func start() -> AnyView {
-        MainWindowNavigationView(self).eraseToAnyView()
+        MainWindowNavigationView(self, usesIsolatedSplit: PreferenceIsolation.current.isIsolated).eraseToAnyView()
     }
     
     // MARK: - Private Methods

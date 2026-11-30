@@ -61,7 +61,8 @@ final class InteractionEventNotifier: NeedsYouNotifier, @unchecked Sendable {
     private let scheduler: any Scheduling
     private let center: any NotificationCentering
     private let canNotify: @Sendable () -> Bool
-    private let defaults: UserDefaults
+    /// The store behind the notification ledger; internal so tests can assert which store was injected.
+    let defaults: UserDefaults
     private let lock = NSLock()
     private var task: Task<Void, Never>?
     // Not guarded by `lock`: subscribers run synchronously on `send`, so it is only ever sent to outside any lock.

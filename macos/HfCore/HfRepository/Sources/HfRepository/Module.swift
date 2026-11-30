@@ -17,8 +17,10 @@ public final class Module: HfModule {
 
         let scheduler = SystemScheduler()
         let visibility = SystemMonitorVisibility()
-        let settings = SettingsRepositoryImpl()
-        let agentUsage = AgentUsageRepositoryImpl()
+        // One decision per process: `.standard` for the shipped identity, an absolute-path suite under HOME otherwise.
+        let preferences = PreferenceIsolation.current.defaults
+        let settings = SettingsRepositoryImpl(defaults: preferences)
+        let agentUsage = AgentUsageRepositoryImpl(defaults: preferences)
         let layout = ManagedRuntimeLayout(home: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory())
         let baseEnvironment = ProcessInfo.processInfo.environment
         let installer = makeInstaller(layout: layout, baseEnvironment: baseEnvironment)
@@ -69,7 +71,8 @@ public final class Module: HfModule {
             .environment(\.workflowRepository, workflows)
 
         registerPublicReaders(toolEnvironment: toolEnvironment, stateRecovery: stateRecovery, taskList: taskList, actions: taskAction, runtime: runtime)
-        let shared = NeedsYouDependencies(scheduler: scheduler, visibility: visibility, settings: settings, install: install)
+        let shared = NeedsYouDependencies(scheduler: scheduler, visibility: visibility, settings: settings, install: install,
+                                          defaults: preferences)
         registerNeedsYou(toolEnvironment: toolEnvironment, workflows: workflows, shared: shared, approvals: approvals)
     }
 
@@ -117,6 +120,7 @@ public final class Module: HfModule {
         let visibility: any MonitorVisibility
         let settings: any SettingsRepository
         let install: any InstallRepository
+        let defaults: UserDefaults
     }
 
     private func registerNeedsYou(
@@ -128,7 +132,7 @@ public final class Module: HfModule {
             install: shared.install, approvals: approvals
         )
         let notifier = InteractionEventNotifier(tooling: toolEnvironment, install: shared.install, settings: shared.settings,
-                                               scheduler: shared.scheduler, center: SystemNotificationCenter())
+                                               scheduler: shared.scheduler, center: SystemNotificationCenter(), defaults: shared.defaults)
         GlobalValues
             .environment(\.needsYouRepository, needsYou)
             .environment(\.needsYouNotifier, notifier)

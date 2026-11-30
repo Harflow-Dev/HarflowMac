@@ -400,6 +400,10 @@ private struct RecoveryOverlayTestHarness<VM: WorkflowViewModel>: View {
 @MainActor final class RedesignHost {
     let host: NSHostingView<AnyView>
     let window: NSWindow
+    /// The scratch store behind `.defaultAppStorage` for everything mounted here, so a production view's
+    /// `@AppStorage` (the Graph/List mode) never writes the host's standard domain. A test that injects its
+    /// own `.defaultAppStorage` on the mounted view overrides it, because the innermost value wins.
+    let scratch = ScratchDefaults(label: "RedesignHost")
     private let previousEnhancedInterface: Any?
     private var previousCaptureSignature: [UInt8]?
 
@@ -409,7 +413,7 @@ private struct RecoveryOverlayTestHarness<VM: WorkflowViewModel>: View {
             NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
         )
         NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
-        self.host = NSHostingView(rootView: AnyView(view.withPresentationContext()))
+        self.host = NSHostingView(rootView: AnyView(view.withPresentationContext().defaultAppStorage(scratch.defaults)))
         self.window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         if let appearance {
             window.appearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
@@ -483,6 +487,7 @@ private struct RecoveryOverlayTestHarness<VM: WorkflowViewModel>: View {
     func close() {
         window.contentView = nil
         window.close()
+        scratch.remove()
         NSApplication.shared.accessibilitySetValue(previousEnhancedInterface,
                                                   forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
     }

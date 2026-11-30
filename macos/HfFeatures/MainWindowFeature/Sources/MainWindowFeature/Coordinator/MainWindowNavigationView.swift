@@ -24,14 +24,16 @@ struct MainWindowNavigationView<Coordinator: MainWindowNavigationCoordinator>: V
     /// The window width band, written on a band crossing only. The shell body never reads it; the principal and the
     /// task toolbar's chips do.
     @State private var layout = TopBarLayoutState()
+    private let usesIsolatedSplit: Bool
     /// Native regression probes; production leaves these nil.
     private let onShellEvaluation: (() -> Void)?
     private let onPrincipalEvaluation: (() -> Void)?
 
-    init(_ coordinator: Coordinator, sidebarCollapsed: Bool = false, onShellEvaluation: (() -> Void)? = nil,
+    init(_ coordinator: Coordinator, sidebarCollapsed: Bool = false, usesIsolatedSplit: Bool = false, onShellEvaluation: (() -> Void)? = nil,
          onPrincipalEvaluation: (() -> Void)? = nil) {
         _coordinator = State(initialValue: coordinator)
         _columns = State(initialValue: sidebarCollapsed ? .detailOnly : .all)
+        self.usesIsolatedSplit = usesIsolatedSplit
         self.onShellEvaluation = onShellEvaluation
         self.onPrincipalEvaluation = onPrincipalEvaluation
     }
@@ -45,16 +47,22 @@ struct MainWindowNavigationView<Coordinator: MainWindowNavigationCoordinator>: V
                 coordinator.buildNavigationRail { columns = .all }
                 Divider()
             }
-            NavigationSplitView(columnVisibility: $columns) {
-                coordinator.buildSidebarView()
-                    .toolbar(removing: .sidebarToggle)
-                    .navigationSplitViewColumnWidth(min: 264, ideal: 264, max: 320)
-                    .environment(\.toggleHarflowSidebar, { columns = .detailOnly })
-            } detail: {
-                // The detail column's own width (the sidebar's shown width and collapse are already out of it) gives a
-                // group's top bar its budget; only the principal reads it.
-                detail.onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { layout.setDetailWidth($0) }
-                    .environment(\.isFloatingSidebarExpanded, !isCollapsed)
+            if usesIsolatedSplit {
+                IsolatedNavigationSplit(isSidebarCollapsed: isCollapsed) {
+                    coordinator.buildSidebarView()
+                        .environment(\.toggleHarflowSidebar, { columns = .detailOnly })
+                } detail: {
+                    measuredDetail
+                }
+            } else {
+                NavigationSplitView(columnVisibility: $columns) {
+                    coordinator.buildSidebarView()
+                        .toolbar(removing: .sidebarToggle)
+                        .navigationSplitViewColumnWidth(min: 264, ideal: 264, max: 320)
+                        .environment(\.toggleHarflowSidebar, { columns = .detailOnly })
+                } detail: {
+                    measuredDetail
+                }
             }
         }
         .onGeometryChange(for: TopBarWidthBand.self) { TopBarWidthBand(width: $0.size.width) } action: { layout.setBand($0) }
@@ -95,6 +103,12 @@ struct MainWindowNavigationView<Coordinator: MainWindowNavigationCoordinator>: V
         .environment(\.hfMotionPaused, coordinator.motionPaused)
         .onAppear { coordinator.startShellObservation() }
         .onDisappear { coordinator.stopShellObservation() }
+    }
+
+    private var measuredDetail: some View {
+        // The detail column's own width gives a group's top bar its budget; only the principal reads it.
+        detail.onGeometryChange(for: CGFloat.self) { $0.size.width.rounded() } action: { layout.setDetailWidth($0) }
+            .environment(\.isFloatingSidebarExpanded, !isCollapsed)
     }
 
     @ViewBuilder private var detail: some View {

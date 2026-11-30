@@ -72,10 +72,53 @@ import Testing
         window.collectionBehavior = [.fullScreenAuxiliary]
 
         // when
-        MainWindowConfigurator.configure(window)
+        MainWindowConfigurator.configure(window, isolated: false)
 
         // then
         #expect(window.collectionBehavior.contains(.fullScreenPrimary))
         #expect(!window.collectionBehavior.contains(.fullScreenAuxiliary))
+    }
+}
+
+// MARK: - Frame autosave clearing
+
+extension MainWindowConfiguratorTests {
+
+    @MainActor
+    private func makeWindowWithSplitView(autosaveName: String) -> (window: NSWindow, split: NSSplitView) {
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        let container = NSView()
+        let split = NSSplitView()
+        split.autosaveName = autosaveName
+        container.addSubview(split)
+        window.contentView = container
+        // The window's own autosave name is deliberately not set here: AppKit saves the frame into
+        // UserDefaults.standard as soon as a name is set, which would write into the test runner's domain.
+        return (window, split)
+    }
+
+    @MainActor
+    @Test func givenAnIsolatedIdentity_whenAutosaveIsDisabled_thenSplitViewNamesAreCleared() {
+        // given
+        let (window, split) = makeWindowWithSplitView(autosaveName: "SidebarNavigationSplitView")
+
+        // when
+        MainWindowConfigurator.disableFrameAutosave(in: window, isolated: true)
+
+        // then
+        #expect(window.frameAutosaveName.isEmpty)
+        #expect((split.autosaveName ?? "").isEmpty)
+    }
+
+    @MainActor
+    @Test func givenTheProductionIdentity_whenAutosaveIsDisabled_thenTheSplitViewNameStaysUntouched() {
+        // given
+        let (window, split) = makeWindowWithSplitView(autosaveName: "SidebarNavigationSplitView")
+
+        // when
+        MainWindowConfigurator.disableFrameAutosave(in: window, isolated: false)
+
+        // then
+        #expect(split.autosaveName == "SidebarNavigationSplitView")
     }
 }

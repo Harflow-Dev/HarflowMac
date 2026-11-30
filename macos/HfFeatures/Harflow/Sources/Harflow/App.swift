@@ -501,11 +501,22 @@ struct HarflowApp: App {
         delegate.coordinator = coordinator
     }
     
+    private var settingsContent: some View {
+        let content = coordinator.settingsCoordinator.start()
+        return content
+            .background {
+                // Only an isolated identity needs its Settings window's autosave names cleared.
+                if PreferenceIsolation.current.isIsolated { MainWindowConfiguratorView(appliesFullScreenFix: false) }
+            }
+            .defaultAppStorage(PreferenceIsolation.current.defaults)
+    }
+
     var body: some Scene {
         Window("Harflow", id: "main") {
             MainWindowSceneRoot(windowPresenting: coordinator) {
                 coordinator.mainWindowCoordinator.start()
             }
+            .defaultAppStorage(PreferenceIsolation.current.defaults)
         }
         .defaultSize(width: 1440, height: 900)
         .commands {
@@ -522,14 +533,15 @@ struct HarflowApp: App {
             get: { delegate.singleInstanceState.isPrimaryInstance },
             set: { delegate.singleInstanceState.isPrimaryInstance = $0 }
         )) {
-            coordinator.menuBarNavigationCoordinator?.buildMenuBarContentView() ?? EmptyView().eraseToAnyView()
+            (coordinator.menuBarNavigationCoordinator?.buildMenuBarContentView() ?? EmptyView().eraseToAnyView())
+                .defaultAppStorage(PreferenceIsolation.current.defaults)
         } label: {
             coordinator.menuBarNavigationCoordinator?.buildMenuBarLabelView(icon: menuBarIcon) ?? EmptyView().eraseToAnyView()
         }
         .menuBarExtraStyle(.window)
         
         Settings {
-            coordinator.settingsCoordinator.start()
+            settingsContent
         }
     }
 }

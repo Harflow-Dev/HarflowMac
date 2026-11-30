@@ -9,6 +9,13 @@ import Testing
 // MARK: - SidebarPollingLayoutTests
 
 @MainActor @Suite(.serialized) struct SidebarPollingLayoutTests {
+    /// Mounts the sidebar beside the workflow with a scratch `.defaultAppStorage`, so the Graph/List mode never reaches the standard domain.
+    private func makeHost(sidebar: some View, workflow: some WorkflowViewModel, scratch: ScratchDefaults) -> NSHostingView<AnyView> {
+        NSHostingView(rootView: AnyView(NavigationSplitView {
+            sidebar.navigationSplitViewColumnWidth(min: 240, ideal: 272, max: 340)
+        } detail: { WorkflowView(workflow) }.frame(minWidth: 1000, minHeight: 620).withPresentationContext().defaultAppStorage(scratch.defaults)))
+    }
+
     @Test(arguments: [false, true], [0.0, 100.0])
     func givenLoadedLargeWorkflow_whenIdenticalPollsAndClockUpdateArrive_thenSidebarGeometryAndScrollStayStable(
         emitRecovery: Bool, scrollOffset: Double
@@ -23,11 +30,10 @@ import Testing
         workflow.selectedRun = WorkflowRunModel(raw: raw)
         harness.sut.workflowRuns = [SidebarWorkflowRun(raw: raw)]
         harness.routingSelectionBox.value = .workflowRun("polling-layout")
-        let host = NSHostingView(rootView: NavigationSplitView {
-            SidebarView(harness.sut).navigationSplitViewColumnWidth(min: 240, ideal: 272, max: 340)
-        } detail: { WorkflowView(workflow) }.frame(minWidth: 1000, minHeight: 620).withPresentationContext())
+        let scratch = ScratchDefaults(label: "SidebarPollingLayout")
+        let host = makeHost(sidebar: SidebarView(harness.sut), workflow: workflow, scratch: scratch)
         let window = makeWindow(host)
-        defer { harness.sut.didDisappear(); window.contentView = nil; window.close() }
+        defer { harness.sut.didDisappear(); window.contentView = nil; window.close(); scratch.remove() }
         harness.sut.didAppear()
         await harness.sut.waitForPresentation()
         harness.hasListedSubject.send(true)

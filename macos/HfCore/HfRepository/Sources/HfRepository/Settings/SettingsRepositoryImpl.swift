@@ -15,7 +15,8 @@ public final class SettingsRepositoryImpl: SettingsRepository, @unchecked Sendab
     public static let notifyOnNeedsYouKey = "notifyOnNeedsYou"
     public static let appAppearanceKey = "harflow.appAppearance"
 
-    private let defaults: UserDefaults
+    /// The store this repository reads and writes; internal so tests can assert which store was injected.
+    let defaults: UserDefaults
 
     @Subjected private var openWindowOnStartValue: Bool
     @Subjected private var notifyOnFinishValue: Bool
