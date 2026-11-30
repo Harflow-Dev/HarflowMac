@@ -183,19 +183,20 @@ public struct TaskInfo: Equatable, Identifiable, Sendable {
         return durationSeconds
     }
 
-    /// Polling-dedup equality: equal ignoring `duration_seconds`, but **only** for a running task
-    /// that has a start time — for such a task the duration is recomputed from `startedAt`
-    /// (`elapsed(now:)`), so its drift carries no state. Every other difference (including a
-    /// started-less task's duration, which is the only clock it has) is a real change and must
-    /// republish. Nothing else is stripped: liveness fields are real state.
+    /// Polling-dedup equality ignores `responding_server`, which identifies the ctl invocation.
+    /// It also ignores `duration_seconds` when both observations are nonterminal and share a
+    /// parsed start time. Terminal durations and durations without a start time remain significant.
     public func isEquivalent(to other: TaskInfo) -> Bool {
-        guard self != other, let startedAt, !status.isTerminal, other.startedAt == startedAt, !other.status.isTerminal else {
-            return self == other
-        }
+        if self == other { return true }
+
         var mine = raw
         var theirs = other.raw
-        mine["duration_seconds"] = nil
-        theirs["duration_seconds"] = nil
+        mine["responding_server"] = nil
+        theirs["responding_server"] = nil
+        if let startedAt, !status.isTerminal, other.startedAt == startedAt, !other.status.isTerminal {
+            mine["duration_seconds"] = nil
+            theirs["duration_seconds"] = nil
+        }
         return mine == theirs
     }
 }

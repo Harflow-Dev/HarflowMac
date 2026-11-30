@@ -4,8 +4,8 @@ import Testing
 
 // MARK: - TaskEquivalenceTests
 
-/// `TaskInfo.isEquivalent(to:)` — the polling-dedup equality: `duration_seconds` is ignored
-/// **only** for a running task with a start time; everything else is compared in full.
+/// Polling equivalence ignores ctl responder identity and duration drift for nonterminal tasks
+/// with the same start time.
 @Suite struct TaskEquivalenceTests {
 
     func running(_ id: String, duration: Double, startedAt: String = "2026-10-17T10:00:00+00:00") -> TaskInfo {
@@ -13,6 +13,79 @@ import Testing
             "task_id": .string(id), "status": .string("running"), "backend": .string("claude"),
             "started_at": .string(startedAt), "duration_seconds": .number(duration)
         ]))!
+    }
+
+    private func processIdentity(pid: Int, startTime: String, markers: [JSONValue]? = nil) -> JSONValue {
+        var identity: [String: JSONValue] = ["pid": .number(Double(pid)), "start_time": .string(startTime)]
+        identity["markers"] = markers.map(JSONValue.array)
+        return .object(identity)
+    }
+
+    @Test(arguments: ["completed", "running"])
+    func givenATerminalOrStartlessTask_whenTheResponderChanges_thenPollingTreatsItAsEquivalent(status: String) {
+        // given
+        var raw = running("t1", duration: 12).raw
+        raw["status"] = .string(status)
+        if status == "running" { raw["started_at"] = nil }
+        raw["responding_server"] = processIdentity(pid: 101, startTime: "Mon Nov 30 10:00:00 2026")
+        let before = TaskInfo(.object(raw))!
+
+        // when
+        raw["responding_server"] = processIdentity(pid: 102, startTime: "Mon Nov 30 10:00:01 2026")
+        let after = TaskInfo(.object(raw))!
+        raw["duration_seconds"] = .number(13)
+        let withChangedDuration = TaskInfo(.object(raw))!
+
+        // then
+        #expect(before.isEquivalent(to: after))
+        #expect(before.raw != after.raw)
+        #expect(before != after)
+        #expect(!before.isEquivalent(to: withChangedDuration))
+    }
+
+    @Test func givenARunningTaskWithAStart_whenTheResponderAndDurationChange_thenTheyAreEquivalent() {
+        // given
+        var raw = running("t1", duration: 12).raw
+        raw["responding_server"] = processIdentity(pid: 101, startTime: "Mon Nov 30 10:00:00 2026")
+        let before = TaskInfo(.object(raw))!
+
+        // when
+        raw["responding_server"] = processIdentity(pid: 102, startTime: "Mon Nov 30 10:00:01 2026")
+        raw["duration_seconds"] = .number(13)
+        let after = TaskInfo(.object(raw))!
+
+        // then
+        #expect(before.isEquivalent(to: after))
+    }
+
+    @Test(arguments: [
+        "status", "owner", "dispatch_origin", "observing_process", "observer_state", "supervision"
+    ])
+    func givenResponderAndDurationDrift_whenTaskEvidenceAlsoChanges_thenObservationsDiffer(field: String) {
+        // given
+        var raw = running("t1", duration: 12).raw
+        raw["responding_server"] = processIdentity(pid: 101, startTime: "Mon Nov 30 10:00:00 2026")
+        let before = TaskInfo(.object(raw))!
+
+        // when
+        raw["responding_server"] = processIdentity(pid: 102, startTime: "Mon Nov 30 10:00:01 2026")
+        raw["duration_seconds"] = .number(13)
+        switch field {
+        case "status":
+            raw[field] = .string("cancelling")
+        case "observer_state":
+            raw[field] = .string("alive")
+        case "supervision":
+            raw[field] = .object(["owner_state": .string("alive"), "process_state": .string("alive")])
+        case "owner":
+            raw[field] = processIdentity(pid: 100, startTime: "Mon Nov 30 09:00:00 2026", markers: [])
+        default:
+            raw[field] = processIdentity(pid: 100, startTime: "Mon Nov 30 09:00:00 2026")
+        }
+        let after = TaskInfo(.object(raw))!
+
+        // then
+        #expect(!before.isEquivalent(to: after))
     }
 
     @Test func givenARunningTaskWithAStart_whenOnlyTheDurationChanges_thenTheyAreEquivalent() {
