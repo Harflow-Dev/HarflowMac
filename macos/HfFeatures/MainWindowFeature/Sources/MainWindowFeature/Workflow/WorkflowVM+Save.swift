@@ -10,6 +10,7 @@ extension WorkflowVM {
             && editorConflict == nil && !isBusy && selectedRun == nil && hasUnsavedChanges
             && !validationSuspended && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && validationState == .valid && validatedDefinition == effectiveDefinition
+            && (editorDefinitionContext.map { useCase.isDefinitionContextCurrent($0) } ?? true)
     }
 
     var effectiveDefinition: [String: JSONValue] {
@@ -79,6 +80,7 @@ extension WorkflowVM {
         }
         persistDraft()
         let snapshot = SaveSnapshot(self)
+        let firstSaveContext = snapshot.isFirstSave ? (try? useCase.definitionContext()) : nil
         validationTask?.cancel()
         validationTask = nil
         validationID = UUID()
@@ -94,6 +96,9 @@ extension WorkflowVM {
             guard snapshot.matches(self, exactDefinition: false, exactName: false) else {
                 reconcileSavedDraft(snapshot, record: record)
                 return
+            }
+            if let firstSaveContext, useCase.isDefinitionContextCurrent(firstSaveContext) {
+                editorDefinitionContext = firstSaveContext
             }
             let previousDraftKey = draftKey
             draftPersistenceSuspended = true

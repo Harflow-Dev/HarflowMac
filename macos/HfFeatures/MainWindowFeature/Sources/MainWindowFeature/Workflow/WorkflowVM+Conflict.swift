@@ -1,5 +1,6 @@
 import Foundation
 import HfCommon
+import HfRepository
 import MonitorCore
 
 // MARK: - WorkflowVM conflict recovery
@@ -9,20 +10,28 @@ extension WorkflowVM {
         guard validateBuilderRuntime(), !builderDispatchPending else { return }
         let identity = draftID
         let loadID = editorLoadID
+        let editID = editorEditID
+        let observation = Result { try useCase.definitionContext() }
         checkingEditorBaseline = true
         editorReadTask = Task { [weak self] in
             guard let self else { return }
             defer { if draftID == identity, editorLoadID == loadID { checkingEditorBaseline = false } }
             do {
-                let response = try await useCase.command("get", options: [], positionals: [workflow.id])
-                guard !Task.isCancelled, draftID == identity, editorLoadID == loadID else { return }
+                let context = try observation.get()
+                guard useCase.isDefinitionContextCurrent(context) else { return }
+                let response = try await useCase.command("get", options: [], positionals: [workflow.id], runtime: context.runtime)
+                guard !Task.isCancelled, draftID == identity, editorLoadID == loadID, editorEditID == editID,
+                      useCase.isDefinitionContextCurrent(context) else { return }
+                editorDefinitionContext = context
                 let record = WorkflowRecord(raw: response["workflow"]?.objectValue ?? response)
                 if !baselineMatches(record) {
                     editorConflict = "The saved workflow changed or was replaced. Your unsaved draft is preserved. "
                         + "Save a copy and reload to reconcile it with the current version."
                 } else if !retainConflict { editorConflict = nil }
             } catch {
-                guard !Task.isCancelled, draftID == identity, editorLoadID == loadID else { return }
+                let context = try? observation.get()
+                guard !Task.isCancelled, draftID == identity, editorLoadID == loadID, editorEditID == editID,
+                      context.map({ useCase.isDefinitionContextCurrent($0) }) ?? true else { return }
                 editorConflict = "The current saved workflow could not be read. It may have been deleted. "
                     + "Your unsaved draft is preserved. " + Self.message(error)
             }
@@ -32,7 +41,7 @@ extension WorkflowVM {
     func baselineMatches(_ record: WorkflowRecord) -> Bool {
         record.id == loadedName && record.revision == revision
             && record.workflowID == (savedDefinition["workflow_id"]?.stringValue ?? "")
-            && record.definition == savedDefinition
+            && WorkflowStandalone.normalized(record.definition) == WorkflowStandalone.normalized(savedDefinition)
     }
 
     func preserveDraftAndReload() {

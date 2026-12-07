@@ -14,6 +14,7 @@ import Testing
         initial: BackendCatalog = .empty
     ) -> (vm: WorkflowVM, subject: PassthroughSubject<BackendCatalog, Never>) {
         let useCase = MockWorkflowUseCase()
+        useCase.stubDefinitionContext()
         let subject = PassthroughSubject<BackendCatalog, Never>()
         given(useCase).backendCatalog.willReturn(initial)
         given(useCase).backendCatalogPublisher().willReturn(subject.eraseToAnyPublisher())

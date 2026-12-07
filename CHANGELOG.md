@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Refresh clean saved workflow editors after an external save. Dirty drafts retain their edits and show the existing conflict/reload action. Runtime-scoped observations reject obsolete responses instead of replacing a draft from another selected runtime.
+
 - Keep preferences of non-production identities out of `~/Library/Preferences`. Only `dev.harflow.mac` uses the standard preference domain; any other identity (Check builds, benchmark and fixture copies, test hosts) stores its settings, agent usage and notification ledger under `<HOME>/Library/Application Support/<bundle id>/isolated-preferences.plist` and stops AppKit from saving window and split view frames. A Check build launched with the real HOME no longer reads its old `dev.harflow.mac.check` preferences. The shipped app's behaviour is unchanged. A Check build's old `dev.harflow.mac.check` values are not migrated. A read-only guard (`scripts/prefs_guard.py`) now fails the guarded test runner and the profile launcher when a run changes any Harflow preference file, and ordinary test partitions in the runner use a scratch home.
 - The menu bar popover shows the runtime's own message when an answered question is no longer current, as the main window does.
 - Keyboard focus returns to the resource owner after Back from the toolbar with Full Keyboard Access on.

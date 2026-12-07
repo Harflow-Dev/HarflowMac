@@ -1,5 +1,6 @@
 import Foundation
 import HfCommon
+import HfRepository
 import MonitorCore
 
 // MARK: - WorkflowReadContext
@@ -89,22 +90,29 @@ extension WorkflowVM {
         catalogReadID = readID
         catalogPreparationTask?.cancel()
         catalogPreparationTask = nil
+        var capturedRuntime: WorkflowResponseContext?
         do {
-            let response = try await readWorkflow(context)
-            guard context.isCurrent(self), catalogReadID == readID else { return }
+            let runtime = try useCase.definitionContext()
+            capturedRuntime = runtime
+            let observation = WorkflowExternalObservation(self, context: runtime, readID: readID)
+            guard useCase.isDefinitionContextCurrent(runtime) else { return }
+            let response = try await useCase.command("list", options: [], positionals: [], runtime: runtime.runtime)
+            guard context.isCurrent(self), catalogReadID == readID, useCase.isDefinitionContextCurrent(runtime) else { return }
             let preparation = WorkflowCatalogPreparation.start(response)
             catalogPreparationTask = preparation
             defer {
                 if catalogReadID == readID { catalogPreparationTask = nil }
             }
             let catalog = try await WorkflowCatalogPreparation.value(of: preparation)
-            guard context.isCurrent(self), catalogReadID == readID else { return }
+            guard context.isCurrent(self), catalogReadID == readID, useCase.isDefinitionContextCurrent(runtime) else { return }
             switch catalog {
             case .preparing: return
             case let .blocked(reason):
                 reportReadFailure(reason ?? "Workflow catalog is blocked.", source: context.source, retry: readRetry(context))
             case let .ready(records):
                 applyCatalog(records)
+                await observeExternalDefinition(records, context: runtime, observation: observation)
+                guard context.isCurrent(self), catalogReadID == readID, useCase.isDefinitionContextCurrent(runtime) else { return }
                 resolveReadFailure(source: context.source)
                 requestSteeringRead()
                 await refreshActivityMessageState()
@@ -112,7 +120,8 @@ extension WorkflowVM {
         } catch is CancellationError {
             return
         } catch {
-            guard context.isCurrent(self), catalogReadID == readID else { return }
+            guard context.isCurrent(self), catalogReadID == readID,
+                  capturedRuntime.map({ useCase.isDefinitionContextCurrent($0) }) ?? true else { return }
             let failure: any Error = error is WorkflowDefinitionCatalog.ReadError
                 ? StartScreenHistoryScanner.ScanError.incomplete : error
             reportReadFailure(Self.message(failure), source: context.source, retry: readRetry(context))

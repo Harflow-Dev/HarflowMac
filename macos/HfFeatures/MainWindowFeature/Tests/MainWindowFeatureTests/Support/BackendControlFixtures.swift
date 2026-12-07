@@ -1,4 +1,5 @@
 import Combine
+import Foundation
 import HfRepository
 @testable import MainWindowFeature
 import Mockable
@@ -51,8 +52,30 @@ enum BackendControlFixtures {
 extension MockWorkflowUseCase {
     /// Stubs the catalog members the workflow VM reads at init and appearance. The publisher
     /// replays the same catalog; tests that push later catalogs stub their own subject instead.
-    func stubBackendCatalog(_ catalog: BackendCatalog = .empty) {
+    func stubBackendCatalog(
+        _ catalog: BackendCatalog = .empty,
+        definitionContextProvider: (@Sendable () -> WorkflowResponseContext)? = nil,
+        isDefinitionContextCurrent: @escaping @Sendable (WorkflowResponseContext) -> Bool = { _ in true }
+    ) {
         given(self).backendCatalog.willReturn(catalog)
         given(self).backendCatalogPublisher().willReturn(Just(catalog).eraseToAnyPublisher())
+        if let definitionContextProvider {
+            given(self).definitionContext().willProduce { definitionContextProvider() }
+            given(self).isDefinitionContextCurrent(.any).willProduce { isDefinitionContextCurrent($0) }
+        } else {
+            stubDefinitionContext(isCurrent: isDefinitionContextCurrent)
+        }
+    }
+
+    /// Supplies a stable workflow-read scope for tests that use the generated workflow mock.
+    func stubDefinitionContext(
+        _ context: WorkflowResponseContext = WorkflowResponseContext(
+            runtime: QualificationRuntimeToken(client: CtlClient(executable: "/fixture/ctl", environment: [:])),
+            epoch: UUID()
+        ),
+        isCurrent: @escaping @Sendable (WorkflowResponseContext) -> Bool = { _ in true }
+    ) {
+        given(self).definitionContext().willReturn(context)
+        given(self).isDefinitionContextCurrent(.any).willProduce { candidate in isCurrent(candidate) }
     }
 }

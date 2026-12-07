@@ -32,6 +32,7 @@ final class WorkflowVM: WorkflowViewModel {
     var runs: [WorkflowRunModel] = []
     var definition: [String: JSONValue] = [:] { didSet {
         builderSubmissionFence?.invalidate()
+        if definition != oldValue { editorEditID = UUID() }
         recordEdit(name: name, definition: oldValue)
         scheduleValidation()
         scheduleDraftPersistence()
@@ -39,6 +40,7 @@ final class WorkflowVM: WorkflowViewModel {
     var name = "" { didSet {
         builderSubmissionFence?.invalidate()
         if name != oldValue {
+            editorEditID = UUID()
             recordEdit(name: oldValue, definition: definition)
             scheduleValidation()
             scheduleDraftPersistence()
@@ -193,6 +195,8 @@ final class WorkflowVM: WorkflowViewModel {
     @ObservationIgnored var catalogPreparationTask: Task<WorkflowDefinitionCatalog, Error>?
     @ObservationIgnored var generationID = UUID() { didSet { builderSubmissionFence?.invalidate() } }
     @ObservationIgnored var didSubscribe = false
+    @ObservationIgnored var editorDefinitionContext: WorkflowResponseContext?
+    @ObservationIgnored var editorEditID = UUID()
     @ObservationIgnored var editorReadTask: Task<Void, Never>?
     @ObservationIgnored var editorLoadID = UUID() { didSet { builderSubmissionFence?.invalidate() } }
     @ObservationIgnored var pendingEditorName: String?
@@ -389,6 +393,7 @@ final class WorkflowVM: WorkflowViewModel {
         persistDraft()
         resetEditHistory()
         draftKey = "new"
+        editorDefinitionContext = nil
         editorReadTask?.cancel()
         editorLoadID = UUID()
         editorConflict = nil

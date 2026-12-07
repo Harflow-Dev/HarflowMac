@@ -118,6 +118,11 @@ enum WorkflowPreview {
 
 @MainActor
 private final class PreviewWorkflowUseCase: WorkflowUseCase, @unchecked Sendable {
+    private let definitionObservation = WorkflowResponseContext(
+        runtime: QualificationRuntimeToken(client: CtlClient(executable: "/preview/ctl", environment: [:])), epoch: UUID()
+    )
+    func definitionContext() throws -> WorkflowResponseContext { definitionObservation }
+    func isDefinitionContextCurrent(_ context: WorkflowResponseContext) -> Bool { context == definitionObservation }
     var run: [String: JSONValue] = [:]
     var backendIDs: [String] { ["codex", "claude", "vibe"] }
     /// Representative engine facts: claude-like with a turn cap, codex without one, vibe without model or effort.

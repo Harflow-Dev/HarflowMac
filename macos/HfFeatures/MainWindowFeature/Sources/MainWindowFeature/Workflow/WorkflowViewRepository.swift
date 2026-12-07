@@ -24,6 +24,7 @@ final class WorkflowViewRepository: WorkflowUseCase, @unchecked Sendable {
     func steeringAttempts(rootID: String) -> [WorkflowSteeringAttempt] { steering.attempts(rootID: rootID) }
     func isSteeringCurrent(_ observation: WorkflowSteeringObservation) -> Bool { steering.isCurrent(observation) }
 
+    @GlobalEnvironment(\.approvalResponseOwner) private var definitionObservation
     @GlobalEnvironment(\.workflowArtifactRepository) private var artifacts
     @GlobalEnvironment(\.workflowRepository) private var repository
     @GlobalEnvironment(\.taskListRepository) private var taskList
@@ -41,6 +42,15 @@ final class WorkflowViewRepository: WorkflowUseCase, @unchecked Sendable {
     func boundBuilderCommand(_ command: String, options: [String], positionals: [String], runtime: QualificationRuntimeToken,
                              isCurrent: @escaping @Sendable () -> Bool) async throws -> [String: JSONValue] {
         try await repository.command(command, options: options, positionals: positionals, runtime: runtime, isCurrent: isCurrent)
+    }
+
+    func definitionContext() throws -> WorkflowResponseContext {
+        let context = try definitionObservation.context()
+        return WorkflowResponseContext(runtime: context.runtime, epoch: context.epoch)
+    }
+
+    func isDefinitionContextCurrent(_ context: WorkflowResponseContext) -> Bool {
+        definitionObservation.isCurrent(.init(runtime: context.runtime, epoch: context.epoch))
     }
 
     func activityRuntime() throws -> QualificationRuntimeToken { try repository.activityRuntime() }

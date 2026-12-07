@@ -1,11 +1,13 @@
 import Foundation
 import HfCommon
+import HfRepository
 import MonitorCore
 
 // MARK: - WorkflowVM editor lifecycle
 
 extension WorkflowVM {
     func selectWorkflow(_ workflow: WorkflowRecord) {
+        editorDefinitionContext = nil
         editorConflict = nil
         checkingEditorBaseline = false
         resetEditHistory()
@@ -22,6 +24,8 @@ extension WorkflowVM {
         let loadingID = editorLoadID
         let loadingDefinition = definition
         let loadingName = name
+        let loadingEditID = editorEditID
+        let observation = Result { try useCase.definitionContext() }
         editorReadTask = Task { [weak self] in
             guard let self else {
                 return
@@ -38,34 +42,44 @@ extension WorkflowVM {
             }
             let response: [String: JSONValue]
             do {
-                response = try await readEditor(workflow, draftID: loadingDraftID, loadID: loadingID)
+                response = try await readEditor(workflow, draftID: loadingDraftID, loadID: loadingID, context: observation.get())
+            } catch is CancellationError {
+                return
             } catch {
-                guard draftID == loadingDraftID, editorLoadID == loadingID, !Task.isCancelled else { return }
+                let context = try? observation.get()
+                guard draftID == loadingDraftID, editorLoadID == loadingID, editorEditID == loadingEditID, !Task.isCancelled,
+                      context.map({ useCase.isDefinitionContextCurrent($0) }) ?? true else { return }
                 reportReadFailure(Self.message(error), source: "workflow-editor:" + workflow.id,
                                   retry: editorRetry(workflow, loadID: loadingID))
                 return
             }
             guard !Task.isCancelled, draftID == loadingDraftID, editorLoadID == loadingID,
-                  definition == loadingDefinition, name == loadingName else { return }
-            let metricStart = MonitorMetrics.begin()
-            defer { MonitorMetrics.end(metricStart, stage: .workflowViewUpdate) }
-            let record = WorkflowRecord(raw: response["workflow"]?.objectValue ?? response)
-            draftPersistenceSuspended = true
-            definition = WorkflowStandalone.normalized(record.definition)
-            savedDefinition = definition
-            name = record.id.isEmpty ? workflow.id : record.id
-            loadedName = name
-            revision = record.revision
-            selectedRun = nil
-            selectedNodeID = WorkflowStandalone.orchestratorID
-            selectedEdgeID = nil
-            isEditing = true
-            parallel.setWorkflowTaskIDs([])
+                  definition == loadingDefinition, name == loadingName, editorEditID == loadingEditID,
+                  let context = try? observation.get(), useCase.isDefinitionContextCurrent(context) else { return }
+            applyEditorRead(response, workflow: workflow, context: context)
             loaded = true
-            resolveReadFailure(source: "workflow-editor:" + workflow.id)
-            draftPersistenceSuspended = false
-            MonitorMetrics.end(metricStart, stage: .workflowContentReady)
         }
+    }
+
+    private func applyEditorRead(_ response: [String: JSONValue], workflow: WorkflowRecord, context: WorkflowResponseContext) {
+        let metricStart = MonitorMetrics.begin()
+        defer { MonitorMetrics.end(metricStart, stage: .workflowViewUpdate) }
+        let record = WorkflowRecord(raw: response["workflow"]?.objectValue ?? response)
+        draftPersistenceSuspended = true
+        definition = WorkflowStandalone.normalized(record.definition)
+        savedDefinition = definition
+        editorDefinitionContext = context
+        name = record.id.isEmpty ? workflow.id : record.id
+        loadedName = name
+        revision = record.revision
+        selectedRun = nil
+        selectedNodeID = WorkflowStandalone.orchestratorID
+        selectedEdgeID = nil
+        isEditing = true
+        parallel.setWorkflowTaskIDs([])
+        resolveReadFailure(source: "workflow-editor:" + workflow.id)
+        draftPersistenceSuspended = false
+        MonitorMetrics.end(metricStart, stage: .workflowContentReady)
     }
 
     private func restoreDraftForEditing(_ workflow: WorkflowRecord) -> Bool {
@@ -76,10 +90,13 @@ extension WorkflowVM {
         return true
     }
 
-    private func readEditor(_ workflow: WorkflowRecord, draftID: UUID, loadID: UUID) async throws -> [String: JSONValue] {
+    private func readEditor(_ workflow: WorkflowRecord, draftID: UUID, loadID: UUID,
+                            context: WorkflowResponseContext) async throws -> [String: JSONValue] {
         while true {
-            let response = try await useCase.command("get", options: [], positionals: [workflow.id])
-            guard !Task.isCancelled, self.draftID == draftID, editorLoadID == loadID else { throw CancellationError() }
+            guard useCase.isDefinitionContextCurrent(context) else { throw CancellationError() }
+            let response = try await useCase.command("get", options: [], positionals: [workflow.id], runtime: context.runtime)
+            guard !Task.isCancelled, self.draftID == draftID, editorLoadID == loadID,
+                  useCase.isDefinitionContextCurrent(context) else { throw CancellationError() }
             let state = CatalogState(raw: response)
             switch state.status {
             case .ready: return response
@@ -108,6 +125,7 @@ extension WorkflowVM {
     }
 
     func selectRun(_ run: WorkflowRunModel) {
+        editorDefinitionContext = nil
         editorConflict = nil
         checkingEditorBaseline = false
         resetEditHistory()
@@ -129,6 +147,7 @@ extension WorkflowVM {
     }
 
     func newWorkflow() {
+        editorDefinitionContext = nil
         editorConflict = nil
         checkingEditorBaseline = false
         resetEditHistory()

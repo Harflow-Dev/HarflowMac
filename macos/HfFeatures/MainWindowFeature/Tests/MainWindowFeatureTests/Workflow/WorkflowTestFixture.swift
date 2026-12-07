@@ -9,9 +9,13 @@ import MonitorCore
 extension WorkflowTests {
     func makeVM(qualification: QualificationFixture = QualificationFixture(gated: false),
                 session: QualificationSession? = nil,
-                runtime: QualificationRuntimeToken? = nil) -> (sut: WorkflowVM, useCase: MockWorkflowUseCase) {
+                runtime: QualificationRuntimeToken? = nil,
+                definitionContextProvider: (@Sendable () -> WorkflowResponseContext)? = nil,
+                isDefinitionContextCurrent: @escaping @Sendable (WorkflowResponseContext) -> Bool = { _ in true })
+        -> (sut: WorkflowVM, useCase: MockWorkflowUseCase) {
         let useCase = MockWorkflowUseCase()
-        useCase.stubBackendCatalog()
+        useCase.stubBackendCatalog(definitionContextProvider: definitionContextProvider,
+                                   isDefinitionContextCurrent: isDefinitionContextCurrent)
         given(useCase).qualificationSession().willReturn(session ?? QualificationSession(repository: qualification))
         let routing = MockWorkflowRouting()
         given(useCase).validate(definition: .any).willReturn(["valid": .bool(true)])

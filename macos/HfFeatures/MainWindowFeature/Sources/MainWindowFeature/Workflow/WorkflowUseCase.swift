@@ -14,6 +14,8 @@ protocol WorkflowUseCase: Sendable {
     func performSteering(action: WorkflowSteeringAction, text: String?, observation: WorkflowSteeringObservation) async throws -> WorkflowSteeringAttempt
     func steeringAttempts(rootID: String) -> [WorkflowSteeringAttempt]
     func isSteeringCurrent(_ observation: WorkflowSteeringObservation) -> Bool
+    func definitionContext() throws -> WorkflowResponseContext
+    func isDefinitionContextCurrent(_ context: WorkflowResponseContext) -> Bool
     func activityRuntime() throws -> QualificationRuntimeToken
     func activity(runID: String, executionID: String, intent: WorkflowActivityReadIntent,
                   runtime: QualificationRuntimeToken) async throws -> WorkflowActivityPage

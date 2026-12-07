@@ -597,6 +597,15 @@ baseline identity/revision checks, compare-and-set submission, draft retention a
 save reconciliation remain in force. This uses the existing Python engine 0.0.14
 public validate/save operations and changes no engine pin or wire contract.
 
+The same editor poll observes external saves through public catalog reads. Its
+runtime observation includes the selected root and an epoch, also retained with
+the loaded editor baseline, so switching away and back cannot revive an old
+response. Only a complete, validated newer revision of the same workflow may
+replace a clean editor. Local edits, replacement, deletion or inconsistent saved
+content retain the draft and use the approved `workflow-editor/conflict` and
+`conflict-unreadable` states. Adoption rechecks editor/load identity and edits
+after suspended work; unchanged catalog observations leave editor state quiet.
+
 The first-save name field follows owner-approved HarflowDesign
 `533c5798873139a17d5519288e2df57b2de38ab7`, `v2/scripts/states-workflow-naming.js`,
 `workflow-editor/name-entry-empty`, `name-entry-focused`, `name-entry-named`,
