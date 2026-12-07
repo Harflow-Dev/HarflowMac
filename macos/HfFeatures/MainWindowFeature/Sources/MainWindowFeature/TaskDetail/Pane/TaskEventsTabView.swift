@@ -37,9 +37,9 @@ struct TaskEventsTabView<VM: TaskDetailViewModel>: View {
                     continuityGroup
                     usageGroup
                     let frame = viewModel.task.flatMap { viewModel.observationFrames[$0.taskID] }
-                    PublicEventsView(frame: frame, recovered: viewModel.recoveredTranscript, copy: viewModel.didCopyObservationText) {
+                    PublicEventsView(frame: frame, recovered: viewModel.recoveredTranscript, copy: viewModel.didCopyObservationText, action: {
                         if let frame { viewModel.didRequestObservation($0, taskID: frame.taskID) }
-                    }
+                    }, isRecoveryLoading: frame.map { viewModel.isRecoveringActivity($0.taskID) } ?? false)
                         .padding(.top, TaskScreenStyle.FactsBody.headingMarginTop)
                 }
                 .padding(TaskScreenStyle.PaneBody.padding)

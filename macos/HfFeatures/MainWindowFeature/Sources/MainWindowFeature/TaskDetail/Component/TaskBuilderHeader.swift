@@ -122,9 +122,9 @@ struct TaskBuilderTopRegion<VM: TaskDetailViewModel, Leading: View, Trailing: Vi
                     .frame(height: 280)
                 let frame = viewModel.observationFrames[task.taskID]
                 PublicEventsView(frame: frame, recovered: viewModel.recoveredTranscript,
-                                 copy: viewModel.didCopyObservationText) {
+                                 copy: viewModel.didCopyObservationText, action: {
                     if let frame { viewModel.didRequestObservation($0, taskID: frame.taskID) }
-                }
+                }, isRecoveryLoading: frame.map { viewModel.isRecoveringActivity($0.taskID) } ?? false)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }

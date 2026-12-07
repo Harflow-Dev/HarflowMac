@@ -12,7 +12,6 @@ import MonitorCore
 /// Presents complete membership with bounded leases and equality-guarded off-main presentation.
 @Observable
 @MainActor
-// swiftlint:disable:next type_body_length
 final class ParallelVM: ParallelViewModel {
     let horizontalPosition: ParallelViewportPosition?
     let groupName: String
@@ -41,13 +40,15 @@ final class ParallelVM: ParallelViewModel {
     @ObservationIgnored let routing: any ParallelRouting
     @ObservationIgnored let buildColumns: ParallelColumnsBuild
     @ObservationIgnored private var cancellables = Set<AnyCancellable>()
-    @ObservationIgnored private var itemCancellables: [String: AnyCancellable] = [:]
+    @ObservationIgnored var itemCancellables: [String: AnyCancellable] = [:]
     @ObservationIgnored let windowAdoption = ParallelWindowAdoption()
-    @ObservationIgnored private var availabilityCancellables: [String: AnyCancellable] = [:]
+    @ObservationIgnored let currentActivityRecovery = CurrentActivityRecovery()
+    @ObservationIgnored var activityRecoveryTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var availabilityCancellables: [String: AnyCancellable] = [:]
     @ObservationIgnored var leaseGenerations: [String: UUID] = [:]
     @ObservationIgnored var ownerByMember: [String: String] = [:]
     @ObservationIgnored var conversationByID: [String: Conversation] = [:]
-    @ObservationIgnored private var leases: [String: any EventStreamLease] = [:]
+    @ObservationIgnored var leases: [String: any EventStreamLease] = [:]
     @ObservationIgnored var itemsByTask: [String: [TimelineItem]] = [:]
     @ObservationIgnored var availabilityByTask: [String: EventAvailability] = [:]
     @ObservationIgnored var didSubscribe = false
@@ -152,6 +153,7 @@ final class ParallelVM: ParallelViewModel {
     }
 
     func didDisappear() {
+        resetActivityRecovery()
         if publishesTopBar {
             routing.deactivateTopBar(tag: topBarTag)
             routing.clearTopBar(tag: topBarTag)
@@ -306,41 +308,6 @@ final class ParallelVM: ParallelViewModel {
     @ObservationIgnored var recoveryCancellables: [String: AnyCancellable] = [:]
     @ObservationIgnored var observationFrames: [String: EventObservationFrame] = [:]
 
-    private func acquireLease(_ taskID: String) {
-        guard leases[taskID] == nil else { return }
-        let generation = UUID()
-        leaseGenerations[taskID] = generation
-        leases[taskID] = useCase.acquireEventLease(taskID)
-        if let owner = ownerByMember[taskID] { history.acquire(taskID, conversationID: owner, state: columnState(for: owner)) }
-        acquireRecovery(taskID, generation: generation)
-        applyObservation(useCase.observation(for: taskID), taskID: taskID)
-        itemCancellables[taskID] = useCase.observationPublisher(for: taskID)
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] frame in
-                guard let self, leaseGenerations[taskID] == generation,
-                      useCase.observation(for: taskID) == frame else { return }
-                applyObservation(frame, taskID: taskID)
-                refreshActivity(memberID: taskID)
-            }
-    }
-
-    private func releaseLease(_ taskID: String) {
-        releaseRequest(taskID)
-        history.release(taskID)
-        leases[taskID]?.release()
-        leases[taskID] = nil
-        leaseGenerations[taskID] = nil
-        itemCancellables[taskID]?.cancel()
-        itemCancellables[taskID] = nil
-        availabilityCancellables[taskID]?.cancel()
-        availabilityCancellables[taskID] = nil
-        recoveryCancellables[taskID] = nil
-        recoveryFrames[taskID] = nil
-        observationFrames[taskID] = nil
-        itemsByTask[taskID] = nil
-        availabilityByTask[taskID] = nil
-    }
-
     /// Refresh metadata, retaining the ownership skeleton for activity and viewport updates.
     func recompute() {
         let preparationStart = MonitorMetrics.begin()
@@ -357,6 +324,7 @@ final class ParallelVM: ParallelViewModel {
         for conversation in orderedConversations {
             for member in conversation.members { ownerByMember[member.taskID] = conversation.id }
         }
+        reconcileActivityRecovery()
         let known = Set(latestTasks.map(\.taskID))
         let resolved = workflowTaskIDs?.allSatisfy { known.contains($0) } ?? true
         arrivals = arrivalTracker.update(orderedConversations.map { (id: $0.id, startedAt: $0.first.startedAt) },
@@ -439,7 +407,8 @@ final class ParallelVM: ParallelViewModel {
 
     private func readyToRefresh(_ conversation: Conversation) -> Bool {
         let wasPending = windowAdoption.pending.contains(conversation.id)
-        if windowAdoption.needsAdoption(id: conversation.id, previous: completedInputs[conversation.id], frames: observationFrames) {
+        if windowAdoption.needsAdoption(id: conversation.id, previous: completedInputs[conversation.id],
+            memberIDs: conversation.members.map(\.taskID), frames: observationFrames) {
             publishColumns()
             return false
         }
@@ -497,6 +466,7 @@ final class ParallelVM: ParallelViewModel {
             let metadata = descriptors[conversation.id] ?? presentation
             var column = messageColumn(presentation: presentation, metadata: metadata, conversationID: conversation.id)
             windowAdoption.prepareColumn(&column, id: conversation.id) { [weak self] in self?.adoptObservationWindow(conversation.id) }
+            projectActivityRecovery(&column, conversation: conversation)
             column.workMessages = WorkMessageBubble.applying(column.workMessages, notes: messageNotes[metadata.task.taskID] ?? [:])
             applyChrome(to: &column)
             applyRequest(to: &column, conversationID: conversation.id)
@@ -563,6 +533,7 @@ final class ParallelVM: ParallelViewModel {
 extension ParallelVM {
     /// Stops hidden inspector work while retaining visited feed presentation and reading state.
     func suspendWorkflowActivity() {
+        cancelActivityRecoveryTasks()
         detachWorkflowMessageState()
         viewportClaims.reset()
         updateViewport(offset: 0, width: 0)

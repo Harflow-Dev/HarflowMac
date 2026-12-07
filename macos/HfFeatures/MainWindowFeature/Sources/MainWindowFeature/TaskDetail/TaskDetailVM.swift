@@ -234,6 +234,9 @@ final class TaskDetailVM: TaskDetailViewModel {
     @ObservationIgnored var recoverySubscriptions: [AnyCancellable] = []
     @ObservationIgnored var requestTaskID: String?
     @ObservationIgnored var requestSubscriptions: [AnyCancellable] = []
+    @ObservationIgnored let currentActivityRecovery = CurrentActivityRecovery()
+    @ObservationIgnored var activityRecoveryTasks: [String: Task<Void, Never>] = [:]
+    var recoveringActivityIDs: Set<String> = []
     var observationFrames: [String: EventObservationFrame] = [:]
     var rawEvents: [TaskEvent] = []
     @ObservationIgnored let continuityHistory: any TaskContinuityHistory
@@ -312,7 +315,7 @@ final class TaskDetailVM: TaskDetailViewModel {
     /// when a later resolution comes back empty (`identityTaskID`'s own record was pruned by
     /// retention) to find a still-present member and hand off to the conversation it now identifies,
     /// instead of reporting the whole conversation gone.
-    @ObservationIgnored private var lastKnownMemberIDsOldestFirst: [String] = []
+    @ObservationIgnored var lastKnownMemberIDsOldestFirst: [String] = []
     /// The id `recomputeMembersAndLeases()` resolves the conversation FROM — the conversation's own
     /// normalised first (oldest) member id, tracked the same way the sidebar's own row id is
     /// (Codex review round 2, finding 2), never pinned to `taskID` (the member this VM happened to
@@ -324,7 +327,7 @@ final class TaskDetailVM: TaskDetailViewModel {
     /// singleton conversation (which is what querying `conversationMembers(of: taskID)` forever
     /// would do: "C" alone is still a valid, non-empty conversation once "A" is gone, so the old
     /// code's `members.isEmpty` retention check never even triggered for it).
-    @ObservationIgnored private var identityTaskID: String
+    @ObservationIgnored var identityTaskID: String
 
     // MARK: - Init
 
@@ -351,6 +354,7 @@ final class TaskDetailVM: TaskDetailViewModel {
     /// re-acquires leases fresh.
     func didDisappear() {
         isMounted = false
+        resetActivityRecovery()
         messagingSupportRead?.cancel()
         messagingSupportRead = nil
         messagingSupportContext = nil
@@ -418,50 +422,6 @@ final class TaskDetailVM: TaskDetailViewModel {
         if didSubscribe { recomputeMembersAndLeases() }
     }
 
-    /// Recomputes conversation membership (Design point 6) from `identityTaskID` — the conversation's
-    /// own normalised identity, NOT the fixed `taskID` this VM was opened through (Codex review
-    /// round 2, finding 2) — diffs it against the currently-leased member set — acquiring a lease
-    /// for every newly-seen member and releasing one for every member that dropped out (retention) —
-    /// then recomputes everything else. Called on `didAppear()` and every later listing change,
-    /// since a follow-up (Continue) introduces a brand new member the VM must start tailing
-    /// immediately.
-    ///
-    /// Retention while open (Review round 1, item 4): when `identityTaskID` itself no longer
-    /// resolves (its own record was pruned), this falls back to the oldest still-present member
-    /// remembered from the last successful resolution (`Lineage.oldestSurvivor(among:in:)`, via
-    /// `useCase.oldestSurvivor(among:)` — Codex review round 1, finding 3's shared, deterministic
-    /// rule) and re-resolves THROUGH it — so an open conversation whose first member ages out keeps
-    /// showing as the live conversation it still is, via its surviving member, rather than
-    /// reporting the whole thing as gone. Every successful resolution then re-derives
-    /// `identityTaskID` from the resolved conversation's own first member, so this keeps tracking
-    /// the SAME conversation the sidebar does, even when it was opened through a later member.
-    func recomputeMembersAndLeases() {
-        let resolvedMembers = useCase.conversationMembers(of: identityTaskID)
-        let requested = resolvedMembers.first { $0.taskID == taskID }
-        let isExecutionChild = !isWorkflowBuilder && Self.isWorkflowExecutionChild(requested)
-        var members = isExecutionChild ? [requested].compactMap(\.self) : resolvedMembers
-        if !isExecutionChild, members.isEmpty, let survivor = useCase.oldestSurvivor(among: Set(lastKnownMemberIDsOldestFirst)) {
-            members = useCase.conversationMembers(of: survivor)
-        }
-        if !members.isEmpty {
-            lastKnownMemberIDsOldestFirst = members.map(\.taskID)
-            identityTaskID = members[0].taskID
-        }
-        conversationMembers = members
-        if let newest = members.last { loadedActivityMembers.insert(newest.taskID) }
-        let allIDs = Set(members.map(\.taskID))
-        acquireSummaryMembers(members.map(\.taskID))
-        for id in Set(summaryLeases.keys).subtracting(allIDs) {
-            summaryLeases.removeValue(forKey: id)?.release()
-            summaryCancellables[id] = nil
-        }
-        let newIDs = allIDs.intersection(loadedActivityMembers)
-        let oldIDs = Set(leases.keys)
-        for id in newIDs.subtracting(oldIDs) { acquireMemberLease(id) }
-        for id in oldIDs.subtracting(newIDs) { releaseMemberLease(id) }
-        recompute()
-    }
-
     /// Rebuilds every piece of derived state from the freshest available data. Always re-reads
     /// `useCase.detail(_:)`/`useCase.task(_:)` rather than a value cached at the last emission, so a
     /// busy/outcome/snapshot-only update still reflects the task's current fields. Status,
@@ -479,18 +439,7 @@ final class TaskDetailVM: TaskDetailViewModel {
             publishTopBarMissing()
             return
         }
-        task = detail
-        reconcileMessageCancellation(taskID: detail.taskID)
-        currentTaskID = detail.taskID
-        if chrome == .standalone { statusReadAvailability = latestStatusReadAvailability() }
-        prepareContinuation(task: detail)
-        trackChangesEpoch(detail)
-        observeRequest(conversationMembers.first?.taskID ?? currentTaskID)
-        observeRecovery(currentTaskID)
-        prepareResourceContext(task: detail)
-        if isMounted {
-            updateCallerApprovals(task: detail)
-        }
+        prepareCurrentTask(detail)
         let firstMember = conversationMembers[0]
         let historyKind = detail.raw["workflow_role"]?.stringValue == "orchestrator" ? "decisions" : "turns"
         turnsText = conversationMembers.count > 1 ? "\(conversationMembers.count) \(historyKind)" : nil
@@ -554,6 +503,22 @@ final class TaskDetailVM: TaskDetailViewModel {
         recomputeSummary(task: detail)
         publishTopBar()
         evaluateChangesDemand()
+    }
+
+    private func prepareCurrentTask(_ detail: TaskInfo) {
+        task = detail
+        reconcileMessageCancellation(taskID: detail.taskID)
+        currentTaskID = detail.taskID
+        reconcileActivityRecovery()
+        if chrome == .standalone { statusReadAvailability = latestStatusReadAvailability() }
+        prepareContinuation(task: detail)
+        trackChangesEpoch(detail)
+        observeRequest(conversationMembers.first?.taskID ?? currentTaskID)
+        observeRecovery(currentTaskID)
+        prepareResourceContext(task: detail)
+        if isMounted {
+            updateCallerApprovals(task: detail)
+        }
     }
 
     private func recomputeTerminalPresentation(_ detail: TaskInfo) {

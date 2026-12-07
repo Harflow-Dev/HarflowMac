@@ -31,7 +31,7 @@ extension ParallelVMTests {
         let historyBox = Box<[String: EventHistoryState]>([:])
         let historySubjectsBox = Box<[String: CurrentValueSubject<EventHistoryState, Never>]>([:])
         let loadCallsBox = Box<[String]>([])
-        let loadAdmissionBox = Box(true)
+        let (requestObservationCallsBox, loadAdmissionBox) = makeObservationAdmissionFixture()
         let acquireEffectBox = Box<((String) -> Void)?>(nil)
         let conversationPagesBox = Box<[TaskHistoryPage?]>([])
         given(useCase).tasksPublisher().willReturn(tasksPublisher ?? tasksSubject.eraseToAnyPublisher())
@@ -39,38 +39,62 @@ extension ParallelVMTests {
         given(useCase).busyPublisher().willReturn(busySubject.eraseToAnyPublisher())
         given(useCase).outcomesPublisher().willReturn(outcomesSubject.eraseToAnyPublisher())
         given(useCase).titlesPublisher().willReturn(titlesSubject.eraseToAnyPublisher())
-        given(useCase).task(.any).willProduce { tasksBox.value[$0] }
-        given(useCase).title(.any).willProduce { titlesBox.value[$0] ?? "Task \($0.prefix(8))" }
-        given(useCase).items(for: .any).willProduce { itemsBox.value[$0] ?? [] }
-        given(useCase).itemsPublisher(for: .any).willProduce { id in
-            if let subject = itemSubjectsBox.value[id] { return subject.eraseToAnyPublisher() }
-            return Just(itemsBox.value[id] ?? []).eraseToAnyPublisher()
-        }
-        given(useCase).prompt(for: .any).willReturn(nil)
-        given(useCase).eventsAvailability(for: .any).willProduce { availabilityBox.value[$0] ?? .loading }
-        given(useCase).eventsAvailabilityPublisher(for: .any).willProduce { id in
-            Just(availabilityBox.value[id] ?? .loading).eraseToAnyPublisher()
-        }
-        given(useCase).runningInSubtrees(of: .any).willProduce { ids in runningInSubtreesBox.value ?? ids }
+        configureTaskStubs(useCase: useCase, tasks: tasksBox, titles: titlesBox, items: itemsBox, itemSubjects: itemSubjectsBox)
+        configureAvailabilityStubs(useCase: useCase, availability: availabilityBox, runningInSubtrees: runningInSubtreesBox)
         given(useCase).cancelAll(.any).willReturn()
         given(useCase).beginTakeover(taskID: .any).willReturn()
         given(useCase).setOutcome(.any, .any).willReturn()
         given(routing).selectTask(.any).willReturn()
-        Self.stubTopBar(routing)
-        let sut = ParallelVM(groupName: groupName, useCase: useCase, routing: routing, publishesTopBar: publishesTopBar, buildColumns: buildColumns)
-        sut.updateViewport(offset: 0, width: 100_000)
+        let sut = makePrimedVM(groupName: groupName, useCase: useCase, routing: routing,
+            publishesTopBar: publishesTopBar, buildColumns: buildColumns)
         let harness = SUT(
             sut: sut, useCase: useCase, routing: routing, tasksSubject: tasksSubject, snapshotsSubject: snapshotsSubject,
             busySubject: busySubject, outcomesSubject: outcomesSubject, titlesSubject: titlesSubject,
             tasksBox: tasksBox, titlesBox: titlesBox, itemsBox: itemsBox, itemSubjectsBox: itemSubjectsBox, availabilityBox: availabilityBox,
             leasesBox: leasesBox, releasedBox: releasedBox, runningInSubtreesBox: runningInSubtreesBox,
             observationBox: observationBox, eventsBox: eventsBox, historyBox: historyBox, historySubjectsBox: historySubjectsBox,
-            loadCallsBox: loadCallsBox, loadAdmissionBox: loadAdmissionBox, acquireEffectBox: acquireEffectBox, conversationPagesBox: conversationPagesBox,
+            loadCallsBox: loadCallsBox, requestObservationCallsBox: requestObservationCallsBox,
+            loadAdmissionBox: loadAdmissionBox, acquireEffectBox: acquireEffectBox, conversationPagesBox: conversationPagesBox,
             requests: RequestStub()
         )
         Self.stubCatalog(useCase, harness.catalog)
         configureHistory(harness, leasePool: leasePool)
         return harness
+    }
+
+    private func makeObservationAdmissionFixture() -> (Box<[String]>, Box<Bool>) {
+        (Box<[String]>([]), Box(true))
+    }
+
+    private func configureTaskStubs(useCase: MockParallelUseCase, tasks: Box<[String: TaskInfo]>,
+                                    titles: Box<[String: String]>, items: Box<[String: [TimelineItem]]>,
+                                    itemSubjects: Box<[String: PassthroughSubject<[TimelineItem], Never>]>) {
+        given(useCase).task(.any).willProduce { tasks.value[$0] }
+        given(useCase).title(.any).willProduce { titles.value[$0] ?? "Task \($0.prefix(8))" }
+        given(useCase).items(for: .any).willProduce { items.value[$0] ?? [] }
+        given(useCase).itemsPublisher(for: .any).willProduce { id in
+            if let subject = itemSubjects.value[id] { return subject.eraseToAnyPublisher() }
+            return Just(items.value[id] ?? []).eraseToAnyPublisher()
+        }
+        given(useCase).prompt(for: .any).willReturn(nil)
+    }
+
+    private func configureAvailabilityStubs(useCase: MockParallelUseCase, availability: Box<[String: EventAvailability]>,
+                                            runningInSubtrees: Box<[String]?>) {
+        given(useCase).eventsAvailability(for: .any).willProduce { availability.value[$0] ?? .loading }
+        given(useCase).eventsAvailabilityPublisher(for: .any).willProduce { id in
+            Just(availability.value[id] ?? .loading).eraseToAnyPublisher()
+        }
+        given(useCase).runningInSubtrees(of: .any).willProduce { ids in runningInSubtrees.value ?? ids }
+    }
+
+    private func makePrimedVM(groupName: String, useCase: MockParallelUseCase, routing: MockParallelRouting,
+                              publishesTopBar: Bool, buildColumns: @escaping ParallelColumnsBuild) -> ParallelVM {
+        Self.stubTopBar(routing)
+        let sut = ParallelVM(groupName: groupName, useCase: useCase, routing: routing,
+            publishesTopBar: publishesTopBar, buildColumns: buildColumns)
+        sut.updateViewport(offset: 0, width: 100_000)
+        return sut
     }
 
     // MARK: - Fresh listing entry (F4-40)

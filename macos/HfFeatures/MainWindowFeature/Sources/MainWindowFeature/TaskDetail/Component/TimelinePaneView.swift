@@ -57,7 +57,7 @@ struct TimelinePaneModel {
     var messageOutcomeFocus: UUID?
     var consumeMessageOutcomeFocus: ((UUID) -> Bool)?
     var onCancelQueuedMessage: ((String) -> Void)?
-    let history: EventHistoryState
+    var history: EventHistoryState
     let paginationRevision: Int
     let onLoadMore: (() -> Bool)?
     /// Opens another task by id (a consumed follow-up's successor). Independent of the sub-task

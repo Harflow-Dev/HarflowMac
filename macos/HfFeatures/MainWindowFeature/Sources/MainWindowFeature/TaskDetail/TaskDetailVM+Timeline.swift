@@ -40,11 +40,12 @@ extension TaskDetailVM {
 
     func activityHistory(_ members: [TaskInfo]) -> EventHistoryState {
         let states = members.map { observationFrames[$0.taskID]?.presentationHistory ?? EventHistoryState(isLoading: true) }
+        let recovering = members.contains { recoveringActivityIDs.contains($0.taskID) }
         return EventHistoryState(
             hasMore: states.contains(where: \.hasMore) || conversationHasMore
                 || conversationMembers.contains(where: { !loadedActivityMembers.contains($0.taskID) }),
-            isLoading: states.contains(where: \.isLoading) || conversationLoading,
-            error: states.compactMap(\.error).first ?? conversationError ?? useCase.successorObservationError,
+            isLoading: states.contains(where: \.isLoading) || conversationLoading || recovering,
+            error: recovering ? nil : states.compactMap(\.error).first ?? conversationError ?? useCase.successorObservationError,
             generation: states.map(\.generation).max() ?? 0
         )
     }

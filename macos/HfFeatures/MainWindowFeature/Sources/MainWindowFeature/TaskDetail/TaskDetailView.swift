@@ -103,6 +103,7 @@ protocol TaskDetailViewModel: ViewModel {
     var requestReadState: TaskRequestReadState { get }
     var observationFrames: [String: EventObservationFrame] { get }
     var orderedHistoryFrames: [EventObservationFrame] { get }
+    func isRecoveringActivity(_ taskID: String) -> Bool
     var recoveredTranscript: RecoveredTranscriptFrame { get }
     var copyFeedback: String? { get }
     func didReadRequest(maxBytes: Int)
@@ -565,9 +566,9 @@ struct TaskDetailView<VM: TaskDetailViewModel>: View {
                 VStack(alignment: .leading, spacing: 16) {
                     if eventsExpanded {
                         let frame = viewModel.task.flatMap { viewModel.observationFrames[$0.taskID] }
-                        PublicEventsView(frame: frame, recovered: viewModel.recoveredTranscript, copy: viewModel.didCopyObservationText) {
+                        PublicEventsView(frame: frame, recovered: viewModel.recoveredTranscript, copy: viewModel.didCopyObservationText, action: {
                             if let frame { viewModel.didRequestObservation($0, taskID: frame.taskID) }
-                        }
+                        }, isRecoveryLoading: frame.map { viewModel.isRecoveringActivity($0.taskID) } ?? false)
                     }
                     DisclosureGroup("Task snapshot facts and actions", isExpanded: $snapshotFactsExpanded) {
                         TaskSnapshotFactsView(model: viewModel.inspectorModel, supervisionRequest: supervisionRequest)

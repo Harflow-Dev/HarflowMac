@@ -39,6 +39,7 @@ extension MockTaskDetailUseCase {
     func configurePagingDefaults(eventHistory: @escaping (String) -> EventHistoryState = { _ in EventHistoryState() },
                                  observationSubjects: [String: PassthroughSubject<EventObservationFrame, Never>] = [:],
                                  includeObservationDefaults: Bool = true, includeContinuationDefaults: Bool = true,
+                                 requestObservation: ((EventObservationAction, String, EventObservationScope) -> Bool)? = nil,
                                  successorObservation: @escaping (String) throws -> Bool = { _ in false }) {
         if includeContinuationDefaults { configureContinuationDefaults() }
         if includeObservationDefaults {
@@ -72,6 +73,7 @@ extension MockTaskDetailUseCase {
         }
         given(self).readRequest(for: .any, maxBytes: .any).willReturn()
         given(self).requestObservation(.any, for: .any, scope: .any).willProduce { [weak self] action, id, scope in
+            if action == .rebaseWindow, let requestObservation { return requestObservation(action, id, scope) }
             guard action == .loadEarlier || action == .retryRead, scope == FeatureObservationFixture.scope else { return false }
             return self?.loadMoreEvents(id) ?? false
         }

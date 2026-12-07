@@ -29,7 +29,9 @@ extension TaskDetailView {
                 .padding(16)
             standaloneProvenanceLine
             ForEach(viewModel.orderedHistoryFrames, id: \.taskID) { frame in
-                ObservationHistoryView(frame: frame) { viewModel.didRequestObservation($0, taskID: frame.taskID) }
+                ObservationHistoryView(frame: frame, isRecoveryLoading: viewModel.isRecoveringActivity(frame.taskID)) {
+                    viewModel.didRequestObservation($0, taskID: frame.taskID)
+                }
                     .padding(.horizontal, 16)
 .padding(.bottom, 8)
             }

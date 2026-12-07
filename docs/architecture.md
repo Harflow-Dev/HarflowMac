@@ -358,6 +358,21 @@ synchronously fence cached facts and queued results, then reconnect retained rol
 interest under fresh sessions. The public reader performs fresh capability probes;
 there is no persistence or MCP fallback.
 
+Task detail and Parallel automatically request the existing `.rebaseWindow` action
+when the selected current member is freshly confirmed running and capacity blocks
+its current source. A small task/session/source latch permits one attempt until a
+newer replacement window is healthy, caught up and forward drained. Deferred
+admission rechecks selection, mount, lease, timeline epoch and source scope. Loading
+is presentation state; it does not rewrite the repository frame. A failed or refused
+attempt leaves manual recovery available. Terminal members, source adoption and
+ordinary read retries remain explicit. Parallel accepts only the recovered current
+member, preserving other members' manual adoption and reading-history gates.
+Pending source changes are classified over the whole conversation membership,
+including members whose history is not displayed; scope comparison and capacity
+notices use displayed members only, so a hidden member raises the notice only for a
+pending source change. A manual replacement completes only once no hidden member
+still has a pending source change.
+
 The one-shot `task-prompt` reader retains availability, integrity, completeness,
 truncation and byte facts independently. Assignment text never comes from event
 prompts or recovered messages. Full-copy presentation requires complete untruncated

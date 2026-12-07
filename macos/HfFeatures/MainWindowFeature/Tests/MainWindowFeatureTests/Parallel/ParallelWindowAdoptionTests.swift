@@ -22,7 +22,7 @@ extension ParallelVMTests {
         let previous = ParallelColumnInput(base: base, members: [member], events: [], snapshot: nil)
         let adoption = ParallelWindowAdoption()
         // when
-        #expect(adoption.needsAdoption(id: memberTask.id, previous: previous, frames: [memberTask.id: fresh]))
+        #expect(adoption.needsAdoption(id: memberTask.id, previous: previous, memberIDs: [memberTask.id], frames: [memberTask.id: fresh]))
         let presentation = try ParallelPresentationBuilder.build(previous)
         var column = ParallelColumnModel(id: memberTask.id, task: memberTask, title: "Retained", subtitle: memberTask.backend,
             isBusy: false, outcomeMessage: nil, showPrompt: false, rows: presentation.rows,
@@ -39,7 +39,7 @@ extension ParallelVMTests {
         column.onAdoptWindow?()
         #expect(requested)
         adoption.adopt(id: memberTask.id, frames: [memberTask.id: fresh], members: [memberTask.id])
-        #expect(!adoption.needsAdoption(id: memberTask.id, previous: previous, frames: [memberTask.id: fresh]))
+        #expect(!adoption.needsAdoption(id: memberTask.id, previous: previous, memberIDs: [memberTask.id], frames: [memberTask.id: fresh]))
         #expect(adoption.pending.isEmpty)
     }
 
@@ -60,7 +60,7 @@ extension ParallelVMTests {
             isBusy: false, outcomeMessage: nil, showPrompt: false, rows: [], activityRows: [], liveStep: nil,
             isLoading: false, summary: nil, onTapTakeover: {}, onTapOpenTask: {})
         // when
-        #expect(adoption.needsAdoption(id: memberTask.id, previous: previous, frames: [memberTask.id: unavailable]))
+        #expect(adoption.needsAdoption(id: memberTask.id, previous: previous, memberIDs: [memberTask.id], frames: [memberTask.id: unavailable]))
         var requested = false
         adoption.prepareColumn(&column, id: memberTask.id) { requested = true }
         // then
@@ -72,7 +72,7 @@ extension ParallelVMTests {
         // A subsequently offered public action restores the explicit affordance.
         let offered = EventObservationFrame(taskID: memberTask.id, scope: old.scope, items: old.items,
             history: .init(currentness: .sourceChangePending, availableActions: [.adoptCurrentSource]))
-        #expect(adoption.needsAdoption(id: memberTask.id, previous: previous, frames: [memberTask.id: offered]))
+        #expect(adoption.needsAdoption(id: memberTask.id, previous: previous, memberIDs: [memberTask.id], frames: [memberTask.id: offered]))
         adoption.prepareColumn(&column, id: memberTask.id) { requested = true }
         #expect(column.onAdoptWindow != nil)
     }
@@ -142,4 +142,133 @@ extension ParallelVMTests {
         harness.sut.didDisappear()
     }
 
+    @Test func givenHiddenMemberWithPendingSourceChangeAndAdoptAction_whenPreparingColumn_thenAdoptionIsOffered() throws {
+        // given
+        let fixture = hiddenMemberFixture(hiddenHistory: .init(currentness: .sourceChangePending, availableActions: [.adoptCurrentSource]))
+        let adoption = ParallelWindowAdoption()
+        var column = hiddenMemberColumn(fixture.previous)
+        var requested = false
+        // when
+        let needs = adoption.needsAdoption(id: fixture.displayed.taskID, previous: fixture.previous,
+                                           memberIDs: [fixture.displayed.taskID, fixture.hiddenID], frames: fixture.frames)
+        adoption.prepareColumn(&column, id: fixture.displayed.taskID) { requested = true }
+        // then
+        #expect(needs)
+        #expect(adoption.pending == [fixture.displayed.taskID])
+        #expect(column.cachedHistoryNotice != nil)
+        #expect(column.cachedHistoryNotice?.contains("unavailable") == false)
+        #expect(column.onAdoptWindow != nil)
+        column.onAdoptWindow?()
+        #expect(requested)
+    }
+
+    @Test func givenHiddenMemberWithPendingSourceChangeWithoutAdoptAction_whenPreparingColumn_thenUnavailableNoticeAndNoAdoption() throws {
+        // given
+        let fixture = hiddenMemberFixture(hiddenHistory: .init(currentness: .sourceChangePending))
+        let adoption = ParallelWindowAdoption()
+        var column = hiddenMemberColumn(fixture.previous)
+        var requested = false
+        // when
+        let needs = adoption.needsAdoption(id: fixture.displayed.taskID, previous: fixture.previous,
+                                           memberIDs: [fixture.displayed.taskID, fixture.hiddenID], frames: fixture.frames)
+        adoption.prepareColumn(&column, id: fixture.displayed.taskID) { requested = true }
+        // then
+        #expect(needs)
+        #expect(column.cachedHistoryNotice?.contains("Current activity is unavailable") == true)
+        #expect(column.onAdoptWindow == nil)
+        column.onAdoptWindow?()
+        #expect(!requested)
+    }
+
+    @Test func givenHiddenMemberIsCurrentWithOnlyRebase_whenCheckingAdoption_thenNothingIsPending() throws {
+        // given
+        let fixture = hiddenMemberFixture(hiddenHistory: .init(currentness: .current, availableActions: [.rebaseWindow]))
+        let adoption = ParallelWindowAdoption()
+        // when
+        let needs = adoption.needsAdoption(id: fixture.displayed.taskID, previous: fixture.previous,
+                                           memberIDs: [fixture.displayed.taskID, fixture.hiddenID], frames: fixture.frames)
+        // then
+        #expect(!needs)
+        #expect(adoption.pending.isEmpty)
+    }
+
+    @Test func givenManualReplacementOfHiddenMember_whenHiddenSourceChangeStillPending_thenPendingUntilHiddenIsCurrent() throws {
+        // given
+        let fixture = hiddenMemberFixture(hiddenHistory: .init(currentness: .sourceChangePending, availableActions: [.adoptCurrentSource]))
+        let adoption = ParallelWindowAdoption()
+        let id = fixture.displayed.taskID
+        let memberIDs = [id, fixture.hiddenID]
+        #expect(adoption.needsAdoption(id: id, previous: fixture.previous, memberIDs: memberIDs, frames: fixture.frames))
+        // when — a refresh arrives while the hidden member is still waiting for its replacement
+        adoption.willReplace(id: id)
+        #expect(adoption.needsAdoption(id: id, previous: fixture.previous, memberIDs: memberIDs, frames: fixture.frames))
+        #expect(adoption.pending == [id])
+        // then — once the hidden member is current, the replacement completes and nothing stays pending
+        var frames = fixture.frames
+        let hiddenScope = try #require(fixture.frames[fixture.hiddenID]?.scope)
+        frames[fixture.hiddenID] = EventObservationFrame(taskID: fixture.hiddenID, scope: hiddenScope, items: [],
+            history: .init(currentness: .current))
+        #expect(!adoption.needsAdoption(id: id, previous: fixture.previous, memberIDs: memberIDs, frames: frames))
+        #expect(adoption.pending.isEmpty)
+    }
+
+    @Test func givenHiddenMemberWithoutFrame_whenManualReplacementSettles_thenCompletionIsNotBlocked() throws {
+        // given
+        let fixture = hiddenMemberFixture(hiddenHistory: .init())
+        var frames = fixture.frames
+        frames[fixture.hiddenID] = nil
+        try expectReplacementCompletes(fixture: fixture, frames: frames)
+    }
+
+    @Test func givenHiddenMemberCurrentButLoading_whenManualReplacementSettles_thenCompletionIsNotBlocked() throws {
+        // given
+        let fixture = hiddenMemberFixture(hiddenHistory: .init(isLoading: true, currentness: .current))
+        try expectReplacementCompletes(fixture: fixture, frames: fixture.frames)
+    }
+
+    /// Displayed member is pending through a capacity action; once healthy, replacement completes regardless of the hidden member.
+    private func expectReplacementCompletes(fixture: HiddenMemberFixture, frames: [String: EventObservationFrame]) throws {
+        let adoption = ParallelWindowAdoption()
+        let id = fixture.displayed.taskID
+        let memberIDs = [id, fixture.hiddenID]
+        let healthy = try #require(frames[id])
+        var pendingFrames = frames
+        pendingFrames[id] = EventObservationFrame(taskID: id, scope: healthy.scope, items: healthy.items,
+            history: .init(availableActions: [.rebaseWindow]))
+        #expect(adoption.needsAdoption(id: id, previous: fixture.previous, memberIDs: memberIDs, frames: pendingFrames))
+        // when
+        adoption.willReplace(id: id)
+        // then
+        #expect(!adoption.needsAdoption(id: id, previous: fixture.previous, memberIDs: memberIDs, frames: frames))
+        #expect(adoption.pending.isEmpty)
+    }
+
+    /// A healthy displayed member with an unchanged scope plus a hidden member that is only in the full membership.
+    private func hiddenMemberFixture(hiddenHistory: EventObservationHistory)
+        -> HiddenMemberFixture {
+        let displayed = task(id: "displayed", status: "completed")
+        let hidden = task(id: "hidden", status: "completed")
+        let observed = FeatureObservationFixture.frame(id: displayed.taskID,
+            items: [PreviewFixtures.textItem("Displayed row", seq: 7)], availability: .available)
+        let member = ParallelMemberInput(task: displayed, items: observed.items, prompt: nil, availability: .available, observation: observed)
+        let base = ParallelColumnPresentation(id: displayed.id, task: displayed, title: "Displayed", subtitle: displayed.backend,
+            isBusy: false, outcomeMessage: nil, showPrompt: false, start: nil, memberTaskIDs: [displayed.id, hidden.id])
+        let previous = ParallelColumnInput(base: base, members: [member], events: [], snapshot: nil)
+        let hiddenFrame = EventObservationFrame(taskID: hidden.taskID, scope: observed.scope, items: [], history: hiddenHistory)
+        return HiddenMemberFixture(displayed: displayed, hiddenID: hidden.taskID, previous: previous,
+            frames: [displayed.taskID: observed, hidden.taskID: hiddenFrame])
+    }
+
+    private func hiddenMemberColumn(_ previous: ParallelColumnInput) -> ParallelColumnModel {
+        ParallelColumnModel(id: previous.base.id, task: previous.base.task, title: "Displayed", subtitle: previous.base.task.backend,
+            isBusy: false, outcomeMessage: nil, showPrompt: false, rows: [], activityRows: [], liveStep: nil,
+            isLoading: false, summary: nil, onTapTakeover: {}, onTapOpenTask: {})
+    }
+}
+
+struct HiddenMemberFixture {
+    let displayed: TaskInfo
+    let hiddenID: String
+    let previous: ParallelColumnInput
+    let frames: [String: EventObservationFrame]
 }

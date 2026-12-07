@@ -79,6 +79,7 @@ import Testing
         let messagingCurrent = Box<Bool>(true)
         let messagingAttempts = Box<[MessagingSubmissionAttempt]>([])
         let successorObservationEffect = Box<((String) throws -> Bool)?>(nil)
+        let requestObservationEffect = Box<((EventObservationAction, String, EventObservationScope) -> Bool)?>(nil)
         let continuationOwner = Box<any TaskContinuationRepository>(NullTaskContinuationRepository())
         let continuationRuntime = Box<QualificationRuntimeToken?>(nil)
         let continuationSupport = Box<Bool>(false)
@@ -287,6 +288,9 @@ import Testing
         let routing = MockTaskDetailRouting()
         let lease = configureStubs(useCase: useCase, routing: routing, taskID: taskID, fixtures: fixtures)
         useCase.configurePagingDefaults(includeObservationDefaults: false, includeContinuationDefaults: false,
+                                       requestObservation: { action, id, scope in
+                                           fixtures.requestObservationEffect.value?(action, id, scope) ?? false
+                                       },
                                        successorObservation: { try fixtures.successorObservationEffect.value?($0) ?? false })
 
         let sut = TaskDetailVM(taskID: taskID, useCase: useCase, routing: routing,

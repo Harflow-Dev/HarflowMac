@@ -147,6 +147,7 @@ struct StoredRequestView: View {
 
 struct ObservationHistoryView: View {
     let frame: EventObservationFrame
+    var isRecoveryLoading = false
     let action: (EventObservationAction) -> Void
     @FocusState private var boundaryFocused: Bool
     var body: some View {
@@ -156,12 +157,12 @@ struct ObservationHistoryView: View {
 .fixedSize(horizontal: false, vertical: true)
                 .focusable()
 .focused($boundaryFocused)
-            if !frame.history.reasons.isEmpty {
+            if !isRecoveryLoading, !frame.history.reasons.isEmpty {
                 Text(frame.history.reasons.map(\.presentationText).sorted().joined(separator: " · "))
                     .font(.hf(.caption))
 .foregroundStyle(.secondary)
             }
-            if let failure = frame.history.failure {
+            if !isRecoveryLoading, let failure = frame.history.failure {
                 Text(failure.message).font(.hf(.caption)).textSelection(.enabled)
             }
             ObservationActionLayout {
@@ -170,7 +171,7 @@ struct ObservationHistoryView: View {
                         ObservationAnnouncement.requested(label(value))
                         action(value)
                         boundaryFocused = true
-                    }.disabled(frame.history.isLoading)
+                    }.disabled(frame.history.isLoading || isRecoveryLoading)
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -181,6 +182,7 @@ struct ObservationHistoryView: View {
     }
 
     private var status: String {
+        if isRecoveryLoading { return "Loading captured history" }
         if frame.history.currentness == .sourceChangePending { return "Activity source changed · cached history is not current" }
         if frame.history.currentness == .reconnecting {
             return frame.records.isEmpty ? "Captured history unavailable" : "Reconnecting · cached history is not current"
@@ -282,6 +284,7 @@ struct PublicEventsView: View {
     let recovered: RecoveredTranscriptFrame
     let copy: (String) -> Void
     let action: (EventObservationAction) -> Void
+    var isRecoveryLoading = false
     /// The heading is a tab stop only after a pane history action has asked for focus.
     @State private var focusArmed = false
     @FocusState private var headingFocused: Bool
@@ -294,7 +297,8 @@ struct PublicEventsView: View {
                 if !presentation.isEmptyWindow { heading("Captured activity facts") }
                 summaryLine(presentation.summary)
                 activityHeading
-                if presentation.note == .historyUnavailable {
+                if isRecoveryLoading { Text("Loading captured history") }
+                if !isRecoveryLoading, presentation.note == .historyUnavailable {
                     historyNote(frame, title: "Captured history unavailable",
                                 body: "The read could not be completed. This does not mean the task failed.")
                 }
@@ -305,13 +309,14 @@ struct PublicEventsView: View {
                 if presentation.showsRecordsCaption {
                     Text("Public normalized events · bounded record window").font(.hf(.secondary, weight: .semibold))
                 }
-                if presentation.note == .earlierPageUnreadable {
+                if !isRecoveryLoading, presentation.note == .earlierPageUnreadable {
                     historyNote(frame, title: "Earlier records couldn't be read",
                                 body: "Records below stay. Retrying reads the same earlier page again.")
                 }
                 if presentation.showsLoadEarlier {
                     Button("Load earlier") { perform(.loadEarlier, label: "Load earlier") }
                         .accessibilityIdentifier("task-events.load-earlier")
+                        .disabled(isRecoveryLoading || frame.history.isLoading)
                 }
                 ForEach(frame.records) { observed in
                     let json = observed.normalizedJSON
@@ -381,7 +386,7 @@ struct PublicEventsView: View {
             .accessibilityElement(children: .combine)
             Button("Retry history read") { perform(.retryRead, label: "Retry history read") }
                 .controlSize(.small)
-                .disabled(frame.history.isLoading)
+                .disabled(frame.history.isLoading || isRecoveryLoading)
                 .padding(.top, 8)
                 .accessibilityIdentifier("task-events.retry-history-read")
         }

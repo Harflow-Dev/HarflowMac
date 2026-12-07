@@ -1,3 +1,5 @@
+import Combine
+import Foundation
 import HfRepository
 
 extension ParallelVM {
@@ -6,10 +8,12 @@ extension ParallelVM {
         itemsByTask[taskID] = frame.items
         availabilityByTask[taskID] = frame.presentationAvailability
         history.changedObservation(taskID, frame: frame)
+        updateActivityRecovery(frame)
     }
 
     func adoptObservationWindow(_ id: String) {
-        guard let conversation = conversationByID[id], residentIDs.contains(id) else { return }
+        guard let conversation = conversationByID[id], residentIDs.contains(id),
+              !currentActivityRecovery.isPending(conversation.current.taskID) else { return }
         let members = Set(conversation.members.map(\.taskID))
         guard !members.contains(where: { id in
             guard let frame = observationFrames[id] else { return false }
@@ -40,6 +44,45 @@ extension ParallelVM {
         state.recentFirstID = nil
         state.scrollOffset = 0
         state.viewportPositioned = false
+    }
+
+}
+
+extension ParallelVM {
+    func acquireLease(_ taskID: String) {
+        guard leases[taskID] == nil else { return }
+        let generation = UUID()
+        leaseGenerations[taskID] = generation
+        leases[taskID] = useCase.acquireEventLease(taskID)
+        if let owner = ownerByMember[taskID] { history.acquire(taskID, conversationID: owner, state: columnState(for: owner)) }
+        acquireRecovery(taskID, generation: generation)
+        applyObservation(useCase.observation(for: taskID), taskID: taskID)
+        itemCancellables[taskID] = useCase.observationPublisher(for: taskID)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] frame in
+                guard let self, leaseGenerations[taskID] == generation,
+                      useCase.observation(for: taskID) == frame else { return }
+                applyObservation(frame, taskID: taskID)
+                refreshActivity(memberID: taskID)
+            }
+    }
+
+    func releaseLease(_ taskID: String) {
+        cancelActivityRecovery(taskID)
+        releaseRequest(taskID)
+        history.release(taskID)
+        leases[taskID]?.release()
+        leases[taskID] = nil
+        leaseGenerations[taskID] = nil
+        itemCancellables[taskID]?.cancel()
+        itemCancellables[taskID] = nil
+        availabilityCancellables[taskID]?.cancel()
+        availabilityCancellables[taskID] = nil
+        recoveryCancellables[taskID] = nil
+        recoveryFrames[taskID] = nil
+        observationFrames[taskID] = nil
+        itemsByTask[taskID] = nil
+        availabilityByTask[taskID] = nil
     }
 
 }

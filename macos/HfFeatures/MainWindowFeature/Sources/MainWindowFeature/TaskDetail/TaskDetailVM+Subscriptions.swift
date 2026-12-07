@@ -177,9 +177,11 @@ extension TaskDetailVM {
         itemsByMember[id] = frame.items
         eventsByMember[id] = frame.events
         eventsAvailabilityByMember[id] = frame.presentationAvailability
+        updateActivityRecovery(frame)
     }
 
     func releaseMemberLease(_ id: String) {
+        cancelActivityRecovery(id)
         if id == currentTaskID { settlingReadEvidence = nil }
         leases[id]?.release()
         leases[id] = nil

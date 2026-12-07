@@ -269,6 +269,14 @@ final class ParallelActivityHistory {
         state.oldestSequences[memberID] = frame.scope.identity + ":" + String(first.id)
     }
 
+    func adoptCurrentMember(_ memberID: String, conversationID: String, frame: EventObservationFrame) {
+        restoreTargets[conversationID]?[memberID] = nil
+        restoreGenerations[memberID] = nil
+        if requests[conversationID]?.memberID == memberID { requests[conversationID] = nil }
+        histories[memberID] = frame.presentationHistory
+        states[conversationID]?.oldestSequences[memberID] = frame.items.first.map { frame.scope.identity + ":" + String($0.id) }
+    }
+
     func adoptCurrentWindow(_ id: String, frames: [String: EventObservationFrame]) {
         restoreTargets[id] = nil
         requests[id] = nil

@@ -79,6 +79,7 @@ extension TaskDetailViewModel {
     var requestReadState: TaskRequestReadState { .notRequested }
     var observationFrames: [String: EventObservationFrame] { [:] }
     var orderedHistoryFrames: [EventObservationFrame] { [] }
+    func isRecoveringActivity(_ taskID: String) -> Bool { false }
     var recoveredTranscript: RecoveredTranscriptFrame { .init() }
     var copyFeedback: String? { nil }
     func didReadRequest(maxBytes _: Int) {}

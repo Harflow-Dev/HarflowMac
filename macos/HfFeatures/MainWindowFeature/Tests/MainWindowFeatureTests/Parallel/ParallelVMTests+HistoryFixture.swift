@@ -51,12 +51,14 @@ extension ParallelVMTests {
         let historySubjectsBox = harness.historySubjectsBox
         let loadCallsBox = harness.loadCallsBox
         let loadAdmissionBox = harness.loadAdmissionBox
+        let requestObservationCallsBox = harness.requestObservationCallsBox
         let acquireEffectBox = harness.acquireEffectBox
         let releasedBox = harness.releasedBox
         let leasesBox = harness.leasesBox
         let conversationPagesBox = harness.conversationPagesBox
         configureObservation(harness)
         given(useCase).requestObservation(.any, for: .any, scope: .any).willProduce { action, id, scope in
+            if action == .rebaseWindow { requestObservationCallsBox.value.append(id) }
             guard scope == useCase.observation(for: id).scope else { return false }
             if action == .rebaseWindow {
                 return useCase.observation(for: id).history.availableActions.contains(.rebaseWindow) && loadAdmissionBox.value

@@ -39,6 +39,7 @@ import Testing
         let historyBox: Box<[String: EventHistoryState]>
         let historySubjectsBox: Box<[String: CurrentValueSubject<EventHistoryState, Never>]>
         let loadCallsBox: Box<[String]>
+        let requestObservationCallsBox: Box<[String]>
         let loadAdmissionBox: Box<Bool>
         let acquireEffectBox: Box<((String) -> Void)?>
         let conversationPagesBox: Box<[TaskHistoryPage?]>
