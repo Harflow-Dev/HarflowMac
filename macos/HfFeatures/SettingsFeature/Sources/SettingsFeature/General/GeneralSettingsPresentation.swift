@@ -4,7 +4,7 @@ import MonitorCore
 
 // MARK: - GeneralSettingsGroup
 
-/// The groups of the General tab, in display order (HarflowDesign `e1c9230`, `settings/general`).
+/// The groups of the General tab, in display order (HarflowDesign `1b40c25`, `settings/general`; template unchanged since `e1c9230`).
 enum GeneralSettingsGroup: CaseIterable, Equatable {
     case appearance
     case behaviour

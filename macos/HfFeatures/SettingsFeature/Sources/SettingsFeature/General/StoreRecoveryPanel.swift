@@ -13,30 +13,30 @@ struct StoreRecoveryPanel: View {
     let reveal: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .center, spacing: 8) {
-                if let glyph = model.glyph { RowGlyphView(glyph: glyph) }
-                Text(model.title).font(.headline)
-                Spacer(minLength: 12)
-                controls
-            }
-            if let message = model.message { Text(message).foregroundStyle(.secondary).textSelection(.enabled) }
+        VStack(alignment: .leading, spacing: SettingsLayout.detailGap) {
+            SettingsFormRow(title: model.title, glyph: model.glyph) { controls }
+            if let message = model.message { messageText(message).textSelection(.enabled) }
             ForEach(model.rows, id: \.label) { detail($0.label, $0.value) }
             if model.showsArchivalWarning {
-                Text("Previous task history will be archived, not imported. "
-                     + "Recovery checks cooperative ownership; close sessions using this store first. "
-                     + "The backup is archival history, not an automatic restore.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                messageText("Previous task history will be archived, not imported. "
+                    + "Recovery checks cooperative ownership; close sessions using this store first. "
+                    + "The backup is archival history, not an automatic restore.")
             }
             if model.showsInterruptedNote {
-                Text(StoreRecoveryPresentation.interruptedNote)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
+                messageText(StoreRecoveryPresentation.interruptedNote)
             }
         }
         .opacity(model.inspectEnabled ? 1 : 0.55)
         .accessibilityElement(children: .contain)
+    }
+
+    /// The message style: 13 pt, secondary colour, 20 pt lines.
+    private func messageText(_ text: String) -> some View {
+        Text(text)
+            .font(.hf(.body))
+            .lineSpacing(SettingsLayout.lineSpacing(SettingsLayout.messageLine, for: .body))
+            .foregroundStyle(Color.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var controls: some View {
@@ -61,9 +61,12 @@ struct StoreRecoveryPanel: View {
     }
 
     private func detail(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.callout.monospaced()).textSelection(.enabled)
+        VStack(alignment: .leading, spacing: SettingsLayout.detailLabelGap) {
+            Text(label).font(.hf(.secondary)).foregroundStyle(Color.tertiaryText)
+            Text(value)
+                .font(.hf(.secondary, design: .monospaced))
+                .foregroundStyle(Color.primaryText)
+                .textSelection(.enabled)
         }
     }
 }
@@ -72,6 +75,6 @@ struct StoreRecoveryPanel: View {
 #Preview("Task store inspection") {
     StoreRecoveryPanel(model: StoreRecoveryPresentation(state: .idle), inspect: {}, request: {}, cancel: {}, confirm: {}, reveal: {})
         .padding()
-.frame(width: 560)
+        .frame(width: 560)
 }
 #endif

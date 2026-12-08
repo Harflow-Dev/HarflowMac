@@ -5,7 +5,7 @@ import SwiftUI
 import Testing
 
 @MainActor @Suite(.serialized) struct ScrollChromeHostedTests {
-    @Test func givenActualGroupedGeneralSettings_whenHosted_thenNativeFormChromeIsOverlaySmall() async throws {
+    @Test func givenActualGeneralSettingsScrollView_whenHosted_thenNativeChromeIsOverlaySmall() async throws {
         // given
         let fixture = makeFixture(AnyView(GeneralSettingsView(GeneralSettingsViewModelMock())))
         defer { fixture.close() }

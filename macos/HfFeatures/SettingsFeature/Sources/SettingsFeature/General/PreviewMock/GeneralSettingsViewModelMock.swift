@@ -19,19 +19,25 @@ final class GeneralSettingsViewModelMock: GeneralSettingsViewModel {
     var notifyOnNeedsYou: Bool
     var appAppearance: AppAppearance
     var notificationRow: NotificationRowPresentation?
+    var runtimeSetupState: RuntimeSetupState
+    var recoveryPresentation: StoreRecoveryPresentation
     
     init(
         openWindowOnStart: Bool = true,
         notifyOnFinish: Bool = true,
         notifyOnNeedsYou: Bool = true,
         appAppearance: AppAppearance = .system,
-        notificationRow: NotificationRowPresentation? = nil
+        notificationRow: NotificationRowPresentation? = nil,
+        runtimeSetupState: RuntimeSetupState = .ready,
+        recoveryPresentation: StoreRecoveryPresentation = StoreRecoveryPresentation(state: .idle)
     ) {
         self.openWindowOnStart = openWindowOnStart
         self.notifyOnFinish = notifyOnFinish
         self.notifyOnNeedsYou = notifyOnNeedsYou
         self.appAppearance = appAppearance
         self.notificationRow = notificationRow
+        self.runtimeSetupState = runtimeSetupState
+        self.recoveryPresentation = recoveryPresentation
     }
     
     func didAppear() {}
