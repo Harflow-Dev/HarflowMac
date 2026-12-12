@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import plistlib
 import uuid
@@ -1507,6 +1508,16 @@ def _write_manifest(result: RunnerResult) -> None:
     result.manifest_path = path
 
 
+def _positive_finite_seconds(value: str) -> float:
+    try:
+        seconds = float(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number of seconds: {value!r}") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise argparse.ArgumentTypeError(f"must be a finite number greater than 0: {value!r}")
+    return seconds
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="test-swift-package.py",
@@ -1535,6 +1546,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=None,
         help="per-partition timeout in seconds (default: 300 suites, 1200 aggregate)",
     )
+    parser.add_argument(
+        "--build-timeout",
+        type=_positive_finite_seconds,
+        default=BUILD_TIMEOUT_SECONDS,
+        help=(
+            "timeout in seconds for swift build --build-tests and AppKit host setup "
+            f"(default: {BUILD_TIMEOUT_SECONDS:g})"
+        ),
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -1544,6 +1564,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             swift=args.swift,
             output_dir=args.output_dir,
             partition_timeout=args.timeout,
+            build_timeout=args.build_timeout,
         )
     except (RunnerError, RunnerCleanupUnverified) as error:
         print(f"swift-package-runner: FAIL: {error}", file=sys.stderr)

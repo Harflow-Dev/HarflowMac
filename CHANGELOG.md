@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The guarded Swift Testing runner accepts `--build-timeout`; macOS CI passes 1800 seconds because the hosted runner's MainWindowFeature test build exceeded the 600-second default.
+
 - Test infrastructure: hosted and rendering tests read the accessibility tree through one shared helper (`NativeAXTree` and `NativeMenuCapture` in `HfTestUtilities`) so they keep working on macOS 27 (macOS 26 is covered only by CI). It reads attributed accessibility strings, never reads label or title on SwiftUI's selectable-text view (which can recurse without end on macOS 27), scopes `AXEnhancedUserInterface`, and opens a SwiftUI `Menu` through its accessibility press to read the real `NSMenu`. The shared `RedesignHost` and `ObservationHost` fixtures and the suites that failed on macOS 27 use it. The workflow test fixture stubs the agent usage publisher and the caller-approval backends, which `WorkflowValidationHostedTests` otherwise trapped on.
 
 - Show an attention cue on the workflow orchestrator card (the approved HarflowDesign drawing `dbb933a`, approval `e4e91f0`). A pending worker approval shows "Run needs you" and keeps the running metadata; an orchestrator waiting for the caller shows "Needs you" in place of the outdated activity line. The cue is display-only and adds no action or authority.

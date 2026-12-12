@@ -1871,3 +1871,51 @@ def test_prepare_appkit_host_rejects_the_other_profiles_bundle_name(
     (tmp_path / "logs").mkdir()
     with pytest.raises(runner.RunnerError, match=f"AppKit host test bundle is missing: .*{profile.host_bundle}"):
         runner.prepare_appkit_host(swift, str(package), str(tmp_path / "logs"), time.monotonic() + 10, {}, profile)
+
+
+def _record_run_package(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
+    calls: list[dict] = []
+
+    def fake_run_package(**kwargs):
+        calls.append(kwargs)
+        raise runner.RunnerError("stop")
+
+    monkeypatch.setattr(runner, "run_package", fake_run_package)
+    return calls
+
+
+def test_main_passes_build_timeout_option_to_run_package(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _record_run_package(monkeypatch)
+    assert runner.main(["--build-timeout", "1800", "--package", str(tmp_path)]) == 1
+    assert len(calls) == 1
+    assert calls[0]["build_timeout"] == 1800.0
+
+
+def test_main_defaults_build_timeout_when_option_is_omitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _record_run_package(monkeypatch)
+    assert runner.main(["--package", str(tmp_path)]) == 1
+    assert calls[0]["build_timeout"] == runner.BUILD_TIMEOUT_SECONDS == 600
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "nan", "inf", "abc"])
+def test_main_rejects_invalid_build_timeout_values(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str,
+) -> None:
+    calls = _record_run_package(monkeypatch)
+    with pytest.raises(SystemExit) as exit_info:
+        runner.main(["--build-timeout", value, "--package", str(tmp_path)])
+    assert exit_info.value.code == 2
+    assert calls == []
+
+
+def test_main_maps_timeout_to_partition_timeout_independently_of_build_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _record_run_package(monkeypatch)
+    assert runner.main(["--timeout", "42", "--build-timeout", "1800", "--package", str(tmp_path)]) == 1
+    assert calls[0]["partition_timeout"] == 42.0
+    assert calls[0]["build_timeout"] == 1800.0

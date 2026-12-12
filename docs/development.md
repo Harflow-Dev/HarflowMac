@@ -82,6 +82,8 @@ MainWindowFeature uses suite isolation as an AppKit fixture policy. The cause of
 exit remains unresolved, and suite isolation does not validate shared-process ordering or state
 leakage. An incomplete isolated suite still fails.
 
+`--build-timeout SECONDS` sets one budget (default 600) that starts when the build starts and covers `swift build --build-tests` and, for hosted suites, the AppKit test-host setup (build, signing and activation check). A host-setup timeout is therefore bounded by this option. macOS CI passes 1800 because the hosted runner builds the MainWindowFeature tests more slowly than local machines.
+
 Each suite named in `HOSTED_SUITES` in `scripts/test-swift-package.py` (all in MainWindowFeature) runs in a separate temporary,
 ad-hoc signed AppKit application process with a synchronous main function and a retained application
 delegate. Its main thread runs `NSApplication.run()` throughout testing. Before loading the actual
@@ -138,7 +140,7 @@ Xcode 26) requires schema 6.3.0 for ordinary and hosted streams and an XCTest re
 Library 2403 (Xcode 27) requires schema 6.4.0 for ordinary streams and 6.3.0 for hosted streams (the
 host pins it); filtered runs may print no XCTest report, but any report present must be 0/0, and an
 XCTest test in the discovery output is rejected, which is the XCTest-absence evidence for filtered runs.
-Build/discovery time out after 600 seconds, suites after 300, and aggregate runs after 1200.
+Build/discovery time out after 600 seconds (build: overridable with `--build-timeout`), suites after 300, and aggregate runs after 1200.
 Timeout cleanup signals only the runner-owned process group: TERM, five seconds of grace, then
 KILL including surviving descendants. Surviving descendants after normal exit fail the run;
 interruptions also clean up the owned group. The runner supports Python 3.9+. Flushed partition
