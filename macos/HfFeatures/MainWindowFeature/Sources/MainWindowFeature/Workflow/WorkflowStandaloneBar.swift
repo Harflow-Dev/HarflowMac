@@ -5,6 +5,14 @@ import SwiftUI
 // MARK: - WorkflowStandaloneLayout
 
 enum WorkflowStandaloneLayout {
+    static func additionalHeight(for attention: WorkflowOrchestratorAttention) -> CGFloat {
+        attention == .runNeedsYou ? HfRadius.Metrics.spacing24 : 0
+    }
+
+    static func height(for attention: WorkflowOrchestratorAttention) -> CGFloat {
+        height + additionalHeight(for: attention)
+    }
+
     static var height: CGFloat {
         HfRadius.Metrics.workflowNodeSize.height + HfRadius.Metrics.spacing8 + 2 * HfRadius.Metrics.spacing12
             + WorkflowScrollRowMetrics.gutter
@@ -86,7 +94,8 @@ struct WorkflowStandaloneBar<VM: WorkflowViewModel>: View {
                            childRunID: nil, onOpenRun: { _ in }, onSelect: { viewModel.selectStandalone(node.id) },
                            onMove: { _ in }, onDragEnded: {}, onConnect: {}, onRename: { _ in }, onTitleEditingChanged: { _ in },
                            isConnectionTarget: false, connectionDrag: GestureState(initialValue: nil), onDropConnectionAt: { _ in },
-                           standalone: true, standaloneSubtitle: subtitle)
+                           standalone: true, standaloneSubtitle: subtitle,
+                           orchestratorAttention: node.id == WorkflowStandalone.orchestratorID ? viewModel.orchestratorAttention : .none)
             .accessibilityHint(node.id == WorkflowStandalone.orchestratorID ? "Always present" : "Runs only when called")
     }
 }

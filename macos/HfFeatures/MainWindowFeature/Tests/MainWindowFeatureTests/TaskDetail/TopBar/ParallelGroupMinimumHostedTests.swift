@@ -9,7 +9,7 @@ import Testing
 
 /// The minimum window (1000 x 620) of a Parallel group in the production shell: the lane viewport, and the dot that
 /// stands in for an enforcement sentence that did not fit. Needs the AppKit host.
-@MainActor @Suite(.serialized) struct ParallelGroupMinimumHostedTests {
+@MainActor @Suite(.serialized, .accessibilityEnhancedUI) struct ParallelGroupMinimumHostedTests {
     private static let sentence = "Enforced for every agent here: Network: not controlled."
 
     private struct Shell {

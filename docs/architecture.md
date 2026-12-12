@@ -694,3 +694,17 @@ Design references: HarflowDesign `34c3b0576e221d17b1096136db6c5d0fbb4c5000`,
 states in `b710856a31702e46e3b8f3a54be19f3cb7c422dc`,
 `v2/scripts/states-workflow-gaps.js`. Source layout does not establish desktop geometry
 or accessibility acceptance.
+
+## Orchestrator attention
+
+The approved HarflowDesign decision `e4e91f0`, drawing `dbb933a`,
+`v2/scripts/states-orchestrator-attention.js` and `v2/styles/orchestrator-attention.css`
+(`workflow-run/orchestrator-attention`, `-minimum`, `-waiting`) adds presentation only.
+`WorkflowOrchestratorAttention` uses positive `approval_summary.pending_count` for “Run needs you”;
+worker approvals retain their exact ownership and the orchestrator keeps its execution metadata.
+An explicit held `awaiting_caller` summary shows “Needs you” instead of the orchestrator's running
+metadata and suppresses the stale choosing-next-node activity line. A matching current steering
+observation can override the summary, including withdrawing the cue; only positive waiting evidence
+survives its own revalidation. A hold alone, opt-in alone, unknown fields and terminal or builder
+runs do not establish this cue. No approval, steering or execution authority changes.
+The additional worker cue row reserves 24 points in both the card and the run pane's chrome sizing.

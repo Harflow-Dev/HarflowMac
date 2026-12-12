@@ -561,6 +561,7 @@ HOSTED_SUITE_NAMES = (
     "MainWindowFeatureTests.WorkflowRunSidebarHostedTests",
     "MainWindowFeatureTests.WorkflowNativeActivityLiveFollowTests",
     "MainWindowFeatureTests.ActivityFeedScopedApprovalRevealHostedTests",
+    "MainWindowFeatureTests.WorkflowOrchestratorAttentionHostedTests",
     "MainWindowFeatureTests.WorkflowSteeringHostedTests",
     "MainWindowFeatureTests.WorkflowSteeringApprovalHostedTests",
     "MainWindowFeatureTests.WorkflowMessageLocksHostedTests",

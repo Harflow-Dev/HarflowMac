@@ -133,6 +133,7 @@ HOSTED_SUITES = frozenset({
     "MainWindowFeatureTests.WorkflowRunSidebarHostedTests",
     "MainWindowFeatureTests.WorkflowNativeActivityLiveFollowTests",
     "MainWindowFeatureTests.ActivityFeedScopedApprovalRevealHostedTests",
+    "MainWindowFeatureTests.WorkflowOrchestratorAttentionHostedTests",
     "MainWindowFeatureTests.WorkflowSteeringHostedTests",
     "MainWindowFeatureTests.WorkflowSteeringApprovalHostedTests",
     "MainWindowFeatureTests.WorkflowMessageLocksHostedTests",

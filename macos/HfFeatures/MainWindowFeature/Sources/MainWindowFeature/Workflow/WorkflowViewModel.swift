@@ -11,6 +11,7 @@ protocol WorkflowViewModel: ViewModel {
     var steering: WorkflowSteeringPresentation { get }
     var steeringAuthority: WorkflowSteeringAuthority? { get }
     var steeringHeaderHold: Bool? { get }
+    var orchestratorAttention: WorkflowOrchestratorAttention { get }
     var steeringRevalidating: Bool { get }
     var steeringDraft: String { get set }
     var steeringOwnsComposer: Bool { get }
@@ -162,6 +163,10 @@ extension WorkflowViewModel {
     var steering: WorkflowSteeringPresentation { .init() }
     var steeringAuthority: WorkflowSteeringAuthority? { nil }
     var steeringHeaderHold: Bool? { nil }
+    var orchestratorAttention: WorkflowOrchestratorAttention {
+        selectedRun.map { WorkflowOrchestratorAttention.make(run: $0) } ?? .none
+    }
+
     var steeringRevalidating: Bool { false }
     func submitSteering(_: String, authority _: WorkflowSteeringAuthority?) {}
     func dismissSteering(authority _: WorkflowSteeringAuthority?) {}

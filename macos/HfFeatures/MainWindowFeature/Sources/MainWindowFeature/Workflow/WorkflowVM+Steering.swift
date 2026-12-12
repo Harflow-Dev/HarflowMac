@@ -57,6 +57,24 @@ extension WorkflowVM {
         return steeringRevalidating && hold ? true : nil
     }
 
+    /// A current observation can withdraw a stale summary cue; only positive evidence survives its own revalidation.
+    var orchestratorAttention: WorkflowOrchestratorAttention {
+        guard let run = selectedRun else { return .none }
+        var awaitingCaller: Bool?
+        if WorkflowSteeringPresentation.isRegularRoot(run.raw),
+           WorkflowSteeringRunContext.matches(steeringDisplay.run, run),
+           let observation = steeringDisplay.observation, observation.status.rootID == run.id,
+           (try? useCase.activityRuntime()) == observation.runtime {
+            let waiting = observation.status.heldRootEpisode?.state == "awaiting_caller"
+            if useCase.isSteeringCurrent(observation) {
+                awaitingCaller = waiting
+            } else if steeringRevalidating, waiting {
+                awaitingCaller = true
+            }
+        }
+        return .make(run: run, awaitingCaller: awaitingCaller)
+    }
+
     func startSteeringObservation() {
         steeringVisibilitySubscription = Self.steeringVisibilityPublisher(visibility, fence: steeringVisibilityFence)
             .receive(on: DispatchQueue.main)

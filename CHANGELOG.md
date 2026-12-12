@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Show an attention cue on the workflow orchestrator card (the approved HarflowDesign drawing `dbb933a`, approval `e4e91f0`). A pending worker approval shows "Run needs you" and keeps the running metadata; an orchestrator waiting for the caller shows "Needs you" in place of the outdated activity line. The cue is display-only and adds no action or authority.
+
 - The guarded Swift Testing runner now qualifies Xcode 27 (Testing Library 2403) next to Xcode 26 (1902): it detects the library version once per run, validates the event-stream schema and XCTest evidence of that profile, and fails closed on any other version.
 
 - Draw Settings → General as approved (HarflowDesign `1b40c25`, `settings/general`, `settings/runtime-*`, `settings/store-*`, `settings/notifications-*`). The grouped form gives way to flat sections: a faint heading above each group, 40 point rows, hairline dividers between the Behaviour switches, small switches, a 12 point theme control, and 32 points between sections. The runtime and task store rows put the status glyph and title on one line and the detail below from the row's leading edge, with the action centred beside both. The task store title is regular weight, and its message and detail rows use the design's sizes. Copy, states, actions and their conditions are unchanged. Settings stays its own window with native tabs; the horizontal page padding is narrowed to 20 points for its 560 point column.

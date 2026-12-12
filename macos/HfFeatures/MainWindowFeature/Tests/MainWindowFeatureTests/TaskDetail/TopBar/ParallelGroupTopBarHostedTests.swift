@@ -14,7 +14,7 @@ import Testing
 
 /// A Parallel group's top bar: the principal (`TaskTopBarPrincipal`) drawn for the detail widths the approved window
 /// sizes give it, and the group screen's own toolbar actions. Needs the AppKit host.
-@MainActor @Suite(.serialized) struct ParallelGroupTopBarHostedTests {
+@MainActor @Suite(.serialized, .accessibilityEnhancedUI) struct ParallelGroupTopBarHostedTests {
     private static let sentence = "Enforced for every agent here: Network: not controlled."
     private static let metaIdentifier = "group-top-bar.meta"
 

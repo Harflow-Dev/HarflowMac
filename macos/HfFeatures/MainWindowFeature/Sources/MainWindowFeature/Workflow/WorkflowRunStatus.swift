@@ -75,7 +75,9 @@ struct WorkflowRunStatus<VM: WorkflowViewModel>: View {
     @ViewBuilder
     private func decision(_ run: WorkflowRunModel) -> some View {
         let last = WorkflowJSON.objects(run.raw["decisions"]).last
-        let deciding = run.activations.contains { $0["role"]?.stringValue == "orchestrator" && $0["status"]?.stringValue == "running" }
+        let deciding = !viewModel.orchestratorAttention.replacesRunningMetadata && run.activations.contains {
+            $0["role"]?.stringValue == "orchestrator" && $0["status"]?.stringValue == "running"
+        }
         // Only proven-prestart logic decides whether the waiting line is honest: a worker step
         // that has started, an attention/error state, or a reported reason each withdraw it.
         // The fallback is computed independently of the recovery panel's visibility, so the

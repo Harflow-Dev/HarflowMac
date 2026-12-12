@@ -30,9 +30,16 @@ struct WorkflowCanvasNode: View {
     var showsExecutionStates = false
     var standalone = false
     var standaloneSubtitle: String?
+    var orchestratorAttention: WorkflowOrchestratorAttention = .none
     @GestureState private var dragOrigin: CGPoint?
 
-    private var nodeSize: CGSize { WorkflowCanvasGeometry.size(node) }
+    private var attention: WorkflowOrchestratorAttention { isOrchestrator ? orchestratorAttention : .none }
+    private var nodeSize: CGSize {
+        var size = WorkflowCanvasGeometry.size(node)
+        size.height += WorkflowStandaloneLayout.additionalHeight(for: attention)
+        return size
+    }
+
     private var canEditTitle: Bool { isEditable && ["agent", "workflow"].contains(node.type) }
     private var displayTitle: String { ["agent", "workflow"].contains(node.type) ? node.name : WorkflowRole.title(node.type) }
     private var isOrchestrator: Bool { standalone && node.id == WorkflowStandalone.orchestratorID }
@@ -61,7 +68,15 @@ struct WorkflowCanvasNode: View {
             : AnyShape(RoundedRectangle(cornerRadius: HfRadius.card))
     }
 
+    /// The attention cue keeps the selected indication: the label names "selected" while a cue is shown.
+    private var accessibilityText: String {
+        let parts = [displayTitle, attention.replacesRunningMetadata ? nil : status,
+                     attention != .none && isSelected ? "selected" : nil, attention.label]
+        return parts.compactMap(\.self).joined(separator: ", ")
+    }
+
     private var border: Color {
+        if attention != .none { return .warningFG }
         if isSelected || status == "reserved" { return .accentLink }
         if isAttention { return .warningFG }
         if isFailed { return .failedRed }
@@ -73,7 +88,7 @@ struct WorkflowCanvasNode: View {
     }
 
     private var borderStyle: StrokeStyle {
-        let width = isSelected
+        let width = attention != .none ? HfRadius.Metrics.workflowNodeAttentionBorderWidth : isSelected
             ? HfRadius.Metrics.workflowNodeSelectedBorderWidth
             : (isAttention || isFailed
                 ? HfRadius.Metrics.workflowNodeAttentionBorderWidth
@@ -94,7 +109,7 @@ struct WorkflowCanvasNode: View {
     /// non-interactive; the running pulse stays with `WorkflowRunningOutline`.
     @ViewBuilder
     private var ringOverlay: some View {
-        let ring: Color? = isSelected ? .runningBG : (isAttention ? .warningBG : (isFailed ? .dangerBG : nil))
+        let ring: Color? = isSelected ? .runningBG : (attention != .none || isAttention ? .warningBG : (isFailed ? .dangerBG : nil))
         if let ring {
             shape
                 .stroke(ring, lineWidth: HfRadius.Metrics.workflowNodeRingWidth)
@@ -119,7 +134,7 @@ struct WorkflowCanvasNode: View {
         .frame(width: nodeSize.width, height: nodeSize.height)
         .opacity(opacity)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(displayTitle), \(status)")
+        .accessibilityLabel(accessibilityText)
         .help(node.raw["group_label"]?.stringValue ?? displayTitle)
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onSelect() }
@@ -160,7 +175,7 @@ struct WorkflowCanvasNode: View {
     private var cardContent: some View {
         if isCompact {
             VStack(spacing: HfRadius.Metrics.spacing8) {
-                if isRunning {
+                if isRunning, !attention.replacesRunningMetadata {
                     RunningSpinner()
                 } else if let indicator = Self.drawnIndicator(status: status) {
                     StatusIndicatorView(indicator, tint: statusPresentation.tint.foreground)
@@ -198,7 +213,7 @@ struct WorkflowCanvasNode: View {
                     Image(systemName: "lock.fill").font(.hf(.caption)).foregroundStyle(Color.tertiaryText).accessibilityLabel("Always present")
                 }
                 Spacer(minLength: 0)
-                if isRunning {
+                if isRunning, !attention.replacesRunningMetadata {
                     RunningSpinner()
                 } else if let indicator = Self.drawnIndicator(status: status) {
                     StatusIndicatorView(indicator, tint: statusPresentation.tint.foreground)
@@ -229,12 +244,25 @@ struct WorkflowCanvasNode: View {
                     Text("Attempt \(attempt)").font(.hf(.caption)).foregroundStyle(Color.tertiaryText).monospacedDigit()
                 }
             }
-            if let standaloneSubtitle {
+            if attention.replacesRunningMetadata {
+                attentionCue
+            } else if let standaloneSubtitle {
                 Text(standaloneSubtitle).font(.hf(.caption)).foregroundStyle(isRunning ? Color.accentLink : Color.secondaryText).lineLimit(1)
             } else {
                 WorkflowNodeDetail(node: node, status: status, isEditable: isEditable, childRunID: childRunID, onOpenRun: onOpenRun)
             }
+            if attention == .runNeedsYou { attentionCue }
         }
+    }
+
+    private var attentionCue: some View {
+        HStack(spacing: HfRadius.Metrics.spacing4) {
+            Image(systemName: "hand.raised.fill").foregroundStyle(Color.warningFG).accessibilityHidden(true)
+            Text(attention.label ?? "").foregroundStyle(Color.primaryText).accessibilityIdentifier("workflow-orchestrator-attention-cue")
+        }
+        .font(.hf(.caption, weight: .semibold))
+        .lineLimit(1)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder
@@ -283,13 +311,13 @@ struct WorkflowCanvasNode: View {
         cardContent
             .padding(HfRadius.Metrics.workflowNodePadding)
             .frame(width: nodeSize.width, height: nodeSize.height)
-            .background(shape.fill(Color.cardFill))
+            .background(shape.fill(attention == .none ? Color.cardFill : Color.warningBG))
             .overlay(shape.stroke(border, style: borderStyle)
                 .opacity(showsExecutionStates && status == "pending" && !isSelected
                     ? HfRadius.Metrics.workflowNodePendingOpacity : 1))
             .overlay(ringOverlay)
             .overlay {
-                if outline.isExecuting {
+                if outline.isExecuting, !attention.replacesRunningMetadata {
                     WorkflowRunningOutline(isSelected: isSelected)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)

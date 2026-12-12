@@ -33,6 +33,7 @@ struct M04StateMatrixHostedTests {
             let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
             let previous = NSApplication.shared.accessibilityAttributeValue(enhanced)
             NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+            let diagnostic = M04ReadinessDiagnostic.make(state: state, size: size, dark: dark, previousAX: previous)
             defer { NSApplication.shared.accessibilitySetValue(previous, forAttribute: enhanced) }
             let fixture = makeFixture(state)
             let coordinator = fixture.coordinator
@@ -73,6 +74,10 @@ struct M04StateMatrixHostedTests {
                     && sidebarLayoutIsReady(fixture, host: host)
                     && M04ToolbarEvidence.isPopulated(window)
             }
+            await diagnostic?.record(window: window, host: host,
+                                     landmarks: fixture.landmarks.map { ($0, contains($0, in: window)) },
+                                     sidebarReady: sidebarLayoutIsReady(fixture, host: host),
+                                     toolbarReady: M04ToolbarEvidence.isPopulated(window))
             if fixture.optionsOpen {
                 await waitUntil(timeout: 5) {
                     newPopupWindows(existing: existing, main: window).contains { contains("Task options", in: $0) }
@@ -83,15 +88,19 @@ struct M04StateMatrixHostedTests {
             let context = HostedState(state: state, size: size, dark: dark,
                                       originalComposer: originalComposer, originalTask: originalTask)
             try assertState(context, window: window, host: host, fixture: fixture)
-            // Captures keep the state's natural (top) scroll position, as before the footer scroll.
-            restoreSidebarScrollToTop(state, host: host)
-            host.layoutSubtreeIfNeeded()
-            host.displayIfNeeded()
-            await DisplayFrames.waitForPresentedFrame()
-            let name = context.name
-            try await capture(host, name: name, window: window)
-            try await captureOptions(fixture, existing: existing, window: window, name: name)
+            try await captureState(context, fixture: fixture, existing: existing, window: window, host: host)
         }
+    }
+
+    private func captureState(_ context: HostedState, fixture: Fixture, existing: Set<ObjectIdentifier>, window: NSWindow, host: NSView) async throws {
+        // Captures keep the state's natural (top) scroll position, as before the footer scroll.
+        restoreSidebarScrollToTop(context.state, host: host)
+        host.layoutSubtreeIfNeeded()
+        host.displayIfNeeded()
+        await DisplayFrames.waitForPresentedFrame()
+        let name = context.name
+        try await capture(host, name: name, window: window)
+        try await captureOptions(fixture, existing: existing, window: window, name: name)
     }
 
     /// With the sixth navigation row ("Pending launches") the history footer rows sit below the

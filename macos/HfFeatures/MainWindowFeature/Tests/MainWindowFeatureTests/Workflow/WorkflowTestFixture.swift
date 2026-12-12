@@ -10,6 +10,7 @@ extension WorkflowTests {
     func makeVM(qualification: QualificationFixture = QualificationFixture(gated: false),
                 session: QualificationSession? = nil,
                 runtime: QualificationRuntimeToken? = nil,
+                runtimeProvider: (@Sendable () -> QualificationRuntimeToken)? = nil,
                 definitionContextProvider: (@Sendable () -> WorkflowResponseContext)? = nil,
                 isDefinitionContextCurrent: @escaping @Sendable (WorkflowResponseContext) -> Bool = { _ in true })
         -> (sut: WorkflowVM, useCase: MockWorkflowUseCase) {
@@ -24,7 +25,12 @@ extension WorkflowTests {
         given(useCase).agentUsageSnapshot.willReturn(.init())
         given(useCase).recordAgentUsage(.any, acknowledgementID: .any).willReturn()
         given(useCase).refreshTasks().willReturn()
-        given(useCase).activityRuntime().willReturn(runtime ?? QualificationRuntimeToken(client: CtlClient(executable: "/fixture/ctl", environment: [:])))
+        if let runtimeProvider {
+            // A provider closure registered once lets a test change the runtime later; re-stubbing is unreliable.
+            given(useCase).activityRuntime().willProduce { runtimeProvider() }
+        } else {
+            given(useCase).activityRuntime().willReturn(runtime ?? QualificationRuntimeToken(client: CtlClient(executable: "/fixture/ctl", environment: [:])))
+        }
         given(useCase).activity(runID: .any, executionID: .any, intent: .any, runtime: .any).willProduce { runID, executionID, _, _ in
             WorkflowActivityPage(raw: ["workflow_run_id": .string(runID), "execution_id": .string(executionID),
                                       "events": .array([]), "has_more": .bool(false)], runID: runID, executionID: executionID)!

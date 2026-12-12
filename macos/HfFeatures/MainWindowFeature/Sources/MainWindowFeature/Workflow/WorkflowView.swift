@@ -500,7 +500,7 @@ private extension WorkflowView {
             VStack(spacing: HfRadius.Metrics.zero) {
             WorkflowRunPanes(isGraph: viewMode == "Graph", isLoading: isLoading,
                              showsInspector: isLoading || viewModel.initialLoadFailed || slot != .defaultSidebar || defaultSidebarVisible,
-                             canvasChromeHeight: WorkflowStandaloneLayout.height,
+                             canvasChromeHeight: WorkflowStandaloneLayout.height(for: viewModel.orchestratorAttention),
                              presentation: slot.paneSizing) {
                 SkeletonContent(isLoading: isLoading) { WorkflowLoadingCanvas() } content: {
                     if viewModel.initialLoadFailed { runReadError } else {
