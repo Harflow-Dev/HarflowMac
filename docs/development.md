@@ -146,6 +146,15 @@ progress identifies the log directory; full logs, event streams and a final mani
 evidence. Remaining independent partitions run after failures, then the runner exits nonzero.
 Fake-Swift regression tests live in `tests/test_swift_package_runner.py`.
 
+### Accessibility lookups in hosted tests
+
+Tests that read the accessibility tree of a mounted view use `NativeAXTree` and `NativeMenuCapture` from `HfTestUtilities` (macOS only, test-only), not hand-written walks. `NativeAXTree` collects every `NSView` descendant of the root and each one's accessibility children (de-duplicated, view pre-order), so rows hosted in tables stay reachable, and a tree deeper or larger than its bounds records a test issue. SwiftUI builds its accessibility nodes only while `AXEnhancedUserInterface` is on: take it with `NativeAXTree.enableEnhancedAccessibility()` (or `withEnhancedAccessibility`) and release it when the fixture closes. Leases only coordinate with other lease holders: a suite that sets `AXEnhancedUserInterface` directly or uses `AccessibilityEnhancedUITrait` saves and restores the flag on its own, so mix them only in suites that run serialized. On macOS 27:
+
+- Accessibility strings can be `NSAttributedString` (a `Menu`'s title is one); read them through `NativeAXTree.string`, never `as? String` or the typed `accessibilityLabel()` accessors.
+- Reading label or title on `AppKitTextInteractionView` (the view behind `.textSelection(.enabled)` text) can recurse without end inside SwiftUI. The helper reads only identifier, value and children there; a selectable text's string is its value, and `staticTexts()` and `distinctElements(matching:)` count the view and its own accessibility node once. A window is walked from its theme frame with `NativeAXTree.elements(of:)` so toolbar views are reached.
+- A SwiftUI `Menu` has no `NSPopUpButton`. Press its `AXMenuButton` element with `NativeMenuCapture.open(pressing:)` and read the items from the `NSMenu` it returns.
+- `NSHostingView.accessibilityHitTest` returned a nested hosting view for every target in the workflow steering fixture; `NSWindow.accessibilityHitTest` resolved AppKit-backed controls and some SwiftUI buttons but not the SwiftUI buttons inside its hosting scroll view. Do not treat a hit test as proof of reachability without checking the path on both macOS 26 and 27.
+
 ## Continuous integration
 
 `.github/workflows/macos.yml` runs both guards, the Python runner and CI tests, SwiftFormat `--lint`
