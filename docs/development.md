@@ -18,7 +18,7 @@ The build script delegates to the Xcode project in Release by default (`CONFIGUR
 
 To apply formatting, run `swiftformat macos scripts/support` separately.
 
-Run Swift Testing through `scripts/test-swift-package.py`, which validates supported Testing Library 1902/schema 6.3 output and fails closed. MainWindowFeature uses `--mode suites` with `HARFLOW_NATIVE_SIDEBAR_BENCHMARK=1`; the other eight packages use `--mode aggregate` with `HARFLOW_NATIVE_BENCHMARK=1`. Do not run all package tests concurrently.
+Run Swift Testing through `scripts/test-swift-package.py`, which validates supported Testing Library 1902 (Xcode 26) and 2403 (Xcode 27) output and fails closed. MainWindowFeature uses `--mode suites` with `HARFLOW_NATIVE_SIDEBAR_BENCHMARK=1`; the other eight packages use `--mode aggregate` with `HARFLOW_NATIVE_BENCHMARK=1`. Do not run all package tests concurrently.
 
 ## Xcode project, schemes and test plan
 
@@ -105,20 +105,29 @@ The M05 task-state matrix suites (`M05StatusStateMatrixHostedTests`, `M05Actions
 
 `ModelPickerStatesHostedTests` (`HARFLOW_MODEL_PICKER_CAPTURE_DIR`, in `HOSTED_SUITES`) hosts the real New task view with the harness popover open through `NewSessionView`'s `harnessPresented:` seam, driving the real `NewSessionVM` over fixed model listings. For loading, unavailable (`source_missing` and `exit_nonzero`), not installed, truncated (0 and 3 dropped rows), empty, default tag and the unavailable-harness state it asserts the note text, that the Model field's accessibility hint equals the note, that "Try again" shows only for an unavailable listing and that the removed "Use default model" button is absent. With the variable set it also writes, per state, size (1280 x 800 and 1000 x 620) and appearance, a host bitmap and the popover's own bitmap, and a text record of the native menus the popover holds for the default-tag state. For the default-tag and truncated states (light, 1280 x 800) it also opens the real native suggestions menu through its button, waits for the expected rows, asserts them (for the default row: a " default" run in the attributed title with nothing selected and with Auto selected, and its VoiceOver label), and records the items, attributed-title runs and accessibility labels and a bitmap of the menu window; if the menu cannot be opened the test fails with an "UNVERIFIED" message. Without the variable it asserts and writes nothing.
 
-The host uses the `xcrun` selected compiler and Testing.framework (Library 1902), checks that exactly
-that Testing image remains loaded, and uses an isolated HOME, CFFIXED_USER_HOME and TMPDIR with
-saved-state restoration disabled. Setup, signing and activation share the build budget. A real
+The host uses the `xcrun` selected compiler and Testing.framework (the detected Library profile),
+checks that exactly that Testing image remains loaded, and uses an isolated HOME,
+CFFIXED_USER_HOME and TMPDIR with saved-state restoration disabled. Setup, signing and activation share the build budget. A real
 legacy-only SwiftPM probe and the host share one partition deadline. The probe must exit zero with
-at least one genuine XCTest report, all reporting zero tests/failures. The host's real completion
-summary is validated from stderr separately from the probe's stdout; both original logs and host
-setup/toolchain evidence remain in the manifest. Missing tools, bundle, registration, activation,
+at least one genuine XCTest report, all reporting zero tests/failures; under Library 2403 it may
+instead print nothing on stdout and the `warning: No matching test cases were run` line on stderr.
+The host's real completion summary is validated from stderr separately from the probe's
+stdout; both original logs and host setup/toolchain evidence remain in the manifest. Missing tools, bundle, registration, activation,
 unsupported inputs or incomplete evidence fail without an ordinary-runner fallback.
 
 Each partition must exit zero, define and execute every discovered function exactly once in a
-complete event stream (schema 6.3.0, Testing Library 1902), and print a passing summary with the
+complete event stream, and print a passing summary with the
 exact logical count. Parameterized cases do not inflate that count. Recorded issues, failed
 suites/tests, skips, malformed or truncated evidence, and unsupported toolchains fail validation;
 legacy XCTest must report zero tests and failures. Exit code alone never establishes success.
+
+The runner reads the Testing Library version once per run from the public Testing.framework
+interfaces (`-user-module-version`) before the build; a missing, conflicting or unknown version
+fails the run, and the manifest records the profile and the interfaces read. Library 1902 (CI,
+Xcode 26) requires schema 6.3.0 for ordinary and hosted streams and an XCTest report in every run.
+Library 2403 (Xcode 27) requires schema 6.4.0 for ordinary streams and 6.3.0 for hosted streams (the
+host pins it); filtered runs may print no XCTest report, but any report present must be 0/0, and an
+XCTest test in the discovery output is rejected, which is the XCTest-absence evidence for filtered runs.
 Build/discovery time out after 600 seconds, suites after 300, and aggregate runs after 1200.
 Timeout cleanup signals only the runner-owned process group: TERM, five seconds of grace, then
 KILL including surviving descendants. Surviving descendants after normal exit fail the run;

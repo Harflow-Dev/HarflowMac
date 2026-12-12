@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -19,6 +20,17 @@ assert SPEC and SPEC.loader
 runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
+
+
+@pytest.fixture(autouse=True)
+def stub_testing_profile(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never reach the real xcrun: fixtures model the Testing Library 1902 profile."""
+    profile = runner.TOOLCHAIN_PROFILES["1902"]
+    monkeypatch.setattr(runner, "detect_testing_profile",
+                        lambda: (profile, {"profile": "1902", "interfaces": {}}))
+
+
+REAL_DETECT = runner.detect_testing_profile
 
 
 NORMAL = "MainWindowFeatureTests.ActivitySuite/testNormal()"
@@ -81,6 +93,27 @@ def passing_events(expected: list[str] = EXPECTED, *, schema: str = "6.3.0", omi
     if schema != "6.3.0":
         lines[0] = lines[0].replace('"6.3.0"', json.dumps(schema))
     return lines
+
+
+def restamp(lines: list[str], *, schema: str | None = None, library: str | None = None,
+            only: "callable | None" = None) -> list[str]:
+    """Rewrite the schema and/or library version of the selected records (default: all)."""
+    out = []
+    for index, line in enumerate(lines):
+        if only is None or only(index, line):
+            if schema is not None:
+                line = re.sub(r'"version": "[^"]*"', f'"version": "{schema}"', line, count=1)
+            if library is not None:
+                line = line.replace("Testing Library Version: 1902", f"Testing Library Version: {library}")
+        out.append(line)
+    return out
+
+
+def stamped_events(profile: str, backend: str, expected: list[str] = EXPECTED) -> list[str]:
+    """A passing stream carrying the evidence the given toolchain profile and backend produce."""
+    chosen = runner.TOOLCHAIN_PROFILES[profile]
+    schema = chosen.hosted_schema if backend == "appkit-host" else chosen.ordinary_schema
+    return restamp(passing_events(expected), schema=schema, library=profile)
 
 
 def stdout_summary(test_count: int = 2, suite_count: int = 2) -> str:
@@ -671,6 +704,9 @@ def _run_fake_host_partition(
     host_returncode: int = 0,
     host_timed_out: bool = False,
     defaults_line: str | None = runner.HOST_DEFAULTS_RECEIPT,
+    profile: str = "1902",
+    probe_stderr: str = "legacy stderr\n",
+    probe_returncode: int = 0,
 ) -> tuple[runner.PartitionResult, list[tuple[list[str], float]]]:
     package = tmp_path / runner.HOSTED_PACKAGE
     package.mkdir()
@@ -680,15 +716,15 @@ def _run_fake_host_partition(
     partition = hosted_partition(*ids, suite=suite)
     host = runner.AppKitHost("/fake-host", "/fake-tests.xctest", "/fake/Testing", {})
     calls: list[tuple[list[str], float]] = []
-    events = event_lines if event_lines is not None else passing_events(list(ids))
+    events = event_lines if event_lines is not None else stamped_events(profile, "appkit-host", list(ids))
 
     def fake_run_process(argv, cwd, timeout, stdout_path, stderr_path, env=None):
         del cwd, env
         calls.append((list(argv), timeout))
         if "--disable-swift-testing" in argv:
             Path(stdout_path).write_text(probe_stdout, encoding="utf-8")
-            Path(stderr_path).write_text("legacy stderr\n", encoding="utf-8")
-            return 0, False, 0.01
+            Path(stderr_path).write_text(probe_stderr, encoding="utf-8")
+            return probe_returncode, False, 0.01
         Path(stdout_path).write_text("host stdout is intentionally separate\n", encoding="utf-8")
         summary = (host_stderr if host_stderr is not None else
                    "Test run with 2 tests in 1 suites passed after 0.1 seconds.\n")
@@ -701,6 +737,7 @@ def _run_fake_host_partition(
     monkeypatch.setattr(runner, "run_process", fake_run_process)
     result = runner._execute_partition(
         "swift", str(package), partition, 5, str(output), 1, host=host,
+        profile=runner.TOOLCHAIN_PROFILES[profile],
     )
     return result, calls
 
@@ -810,6 +847,7 @@ def _fake_host_setup_environment(
     exception_receipt: str = "APPKIT_EXCEPTION name=NSInvalidArgumentException reason=AppKitTestHost exception self-test",
     exception_returncode: int = -6,
     exception_timed_out: bool = False,
+    bundle_name: str = "MainWindowFeaturePackageTests.xctest",
 ) -> tuple[str, Path, dict]:
     package = tmp_path / runner.HOSTED_PACKAGE
     package.mkdir(parents=True)
@@ -829,7 +867,7 @@ def _fake_host_setup_environment(
         testing_image.touch()
     sdk = tmp_path / "sdk"
     build = tmp_path / "build"
-    bundle = build / "MainWindowFeaturePackageTests.xctest" / "Contents" / "MacOS" / "MainWindowFeaturePackageTests"
+    bundle = build / bundle_name / "Contents" / "MacOS" / bundle_name.removesuffix(".xctest")
     if include_bundle:
         bundle.parent.mkdir(parents=True)
         bundle.touch()
@@ -845,6 +883,8 @@ def _fake_host_setup_environment(
 
     def fake_run_process(argv, cwd, timeout, stdout_path, stderr_path, env=None):
         del cwd, timeout, env
+        if "-parse-as-library" in argv:
+            outputs["compile_argv"] = list(argv)
         if argv[:1] == ["codesign"]:
             app_path = Path(argv[-1])
             outputs["codesign_app"] = str(app_path)
@@ -1112,7 +1152,7 @@ def test_run_package_executes_hosted_first_after_preflight(tmp_path: Path, monke
         calls.append("preflight")
         return prepared_host
 
-    def execute(swift, package, partition, timeout, output_dir, index, *, host=None):
+    def execute(swift, package, partition, timeout, output_dir, index, *, host=None, profile=None):
         calls.append(partition)
         assert host is (prepared_host if partition.name in HOSTED_SUITE_NAMES else None)
         return runner.PartitionResult(partition.name, partition.filter_expression, len(partition.ids), ok=True)
@@ -1162,7 +1202,7 @@ def guarded_hosted_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, guard, e
 
 
 def leaking_execute(guard_root: Path, *, timed_out: bool = False, interrupt: bool = False):
-    def execute(swift, package, partition, timeout, output_dir, index, *, host=None):
+    def execute(swift, package, partition, timeout, output_dir, index, *, host=None, profile=None):
         (guard_root / "dev.harflow.m12fixture.leaked.plist").write_bytes(b"leak")
         if interrupt:
             raise KeyboardInterrupt
@@ -1220,7 +1260,7 @@ def test_guard_drift_from_a_previous_run_blocks_the_next_launch(tmp_path: Path, 
 def test_guard_new_leak_class_file_fails_the_partition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     guard = quiet_guard(tmp_path / "prefs")
 
-    def execute(swift, package, partition, timeout, output_dir, index, *, host=None):
+    def execute(swift, package, partition, timeout, output_dir, index, *, host=None, profile=None):
         (guard.root / "TaskChromeFixture-abc.plist").write_bytes(b"x")
         return runner.PartitionResult(partition.name, partition.filter_expression, len(partition.ids), ok=True)
 
@@ -1258,7 +1298,7 @@ def hosted_package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, prepare, exe
         Path(stderr_path).write_text("")
         return 0, False, 0.01
 
-    def default_execute(swift, package, partition, timeout, output_dir, index, *, host=None):
+    def default_execute(swift, package, partition, timeout, output_dir, index, *, host=None, profile=None):
         return runner.PartitionResult(partition.name, partition.filter_expression, len(partition.ids), ok=True)
 
     monkeypatch.setattr(runner, "run_process", fake_process)
@@ -1346,7 +1386,7 @@ def test_unverified_cleanup_leaves_guard_snapshot_pending(
 def test_final_check_catches_a_write_by_an_ordinary_partition(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     guard = quiet_guard(tmp_path / "prefs")
 
-    def execute(swift, package, partition, timeout, output_dir, index, *, host=None):
+    def execute(swift, package, partition, timeout, output_dir, index, *, host=None, profile=None):
         if host is None:
             (guard.root / "dev.harflow.mac.check.plist").write_bytes(b"x")
         return runner.PartitionResult(partition.name, partition.filter_expression, len(partition.ids), ok=True)
@@ -1377,3 +1417,456 @@ def test_ordinary_partitions_run_under_a_scratch_home(tmp_path: Path, monkeypatc
         for key in ("HOME", "CFFIXED_USER_HOME", "TMPDIR"):
             assert env[key].startswith(str(logs / "ordinary-scratch")), (key, env[key])
         assert env["HOME"] != os.path.expanduser("~")
+
+
+# MARK: - Toolchain profiles (Testing Library 1902 and 2403)
+
+P1902 = runner.TOOLCHAIN_PROFILES["1902"]
+P2403 = runner.TOOLCHAIN_PROFILES["2403"]
+NO_REPORT_STDOUT = (
+    "\U00100000  Test run started.\n"
+    "\U00100000  Testing Library Version: 2403\n"
+    "Test run with 2 tests in 2 suites passed after 0.001 seconds.\n"
+)
+LEGACY_REPORT = "Test Suite 'legacy' passed.\n\tExecuted 0 tests, with 0 failures (0 unexpected)\n"
+WARNING = runner.NO_MATCHING_TESTS_WARNING
+
+
+def test_the_real_xcrun_is_never_reached_under_the_autouse_stub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert runner.detect_testing_profile is not REAL_DETECT
+    original_run = subprocess.run
+
+    def refuse_xcrun(argv, *args, **kwargs):
+        assert argv[:1] != ["xcrun"], "real xcrun was invoked"
+        return original_run(argv, *args, **kwargs)
+
+    monkeypatch.setattr(runner.subprocess, "run", refuse_xcrun)
+    fake = make_fake_swift(tmp_path / "ok", "success")
+    result = runner.run_package(str(fake.parent / "package"), "suites", swift=str(fake), partition_timeout=2)
+    assert result.ok, result.failures
+
+
+def test_manifest_records_toolchain_evidence_and_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = make_fake_swift(tmp_path / "ok", "success")
+    result = runner.run_package(str(fake.parent / "package"), "suites", swift=str(fake), partition_timeout=2)
+    manifest = json.loads(Path(result.manifest_path).read_text(encoding="utf-8"))
+    assert manifest["toolchain"] == {"profile": "1902", "interfaces": {}}
+
+    def reject():
+        raise runner.RunnerError("unsupported Testing Library version '9999'")
+
+    monkeypatch.setattr(runner, "detect_testing_profile", reject)
+    rejected = runner.run_package(str(fake.parent / "package"), "suites", swift=str(fake),
+                                  output_dir=str(tmp_path / "rejected"))
+    assert not rejected.ok
+    assert any("toolchain rejected" in failure and "9999" in failure for failure in rejected.failures)
+    assert rejected.partitions == []
+    assert json.loads(Path(rejected.manifest_path).read_text(encoding="utf-8"))["toolchain"] == {}
+
+
+@pytest.mark.parametrize("profile, backend", [
+    ("1902", "swift-test"), ("1902", "appkit-host"), ("2403", "swift-test"), ("2403", "appkit-host"),
+])
+def test_each_profile_accepts_its_own_schema_and_library_per_backend(profile: str, backend: str) -> None:
+    result = runner.validate_event_lines(stamped_events(profile, backend), EXPECTED,
+                                         runner.TOOLCHAIN_PROFILES[profile], backend)
+    assert result.ok, result.failures
+    assert result.testing_library_version == profile
+
+
+@pytest.mark.parametrize("profile, backend, schema", [
+    ("1902", "swift-test", "6.4.0"),
+    ("1902", "appkit-host", "6.4.0"),
+    ("2403", "swift-test", "6.3.0"),
+    ("2403", "appkit-host", "6.4.0"),
+    ("2403", "swift-test", "9.9.9"),
+])
+@pytest.mark.parametrize("record_kind", ["definition", "event", "all"])
+def test_schema_mismatch_fails_per_backend_and_profile_in_definition_and_event_records(
+    profile: str, backend: str, schema: str, record_kind: str,
+) -> None:
+    lines = stamped_events(profile, backend)
+    selector = {
+        "definition": lambda i, line: i == 0,
+        "event": lambda i, line: '"testEnded"' in line and i == len(lines) - 2,
+        "all": None,
+    }[record_kind]
+    mutated = restamp(lines, schema=schema, only=selector)
+    assert mutated != lines
+    result = runner.validate_event_lines(mutated, EXPECTED, runner.TOOLCHAIN_PROFILES[profile], backend)
+    assert not result.ok
+    assert any("unsupported event-stream schema version" in failure and repr(schema) in failure
+               for failure in result.failures), result.failures
+
+
+@pytest.mark.parametrize("profile, backend", [("2403", "swift-test"), ("2403", "appkit-host"), ("1902", "swift-test")])
+def test_mixed_schemas_within_one_stream_fail_even_when_each_is_known(profile: str, backend: str) -> None:
+    lines = stamped_events(profile, backend)
+    expected_schema = lines[0].split('"version": "')[1].split('"')[0]
+    other = "6.4.0" if expected_schema == "6.3.0" else "6.3.0"
+    mixed = restamp(lines, schema=other, only=lambda i, line: i == 3)
+    result = runner.validate_event_lines(mixed, EXPECTED, runner.TOOLCHAIN_PROFILES[profile], backend)
+    assert not result.ok
+    assert sum("unsupported event-stream schema version" in failure for failure in result.failures) == 1
+
+
+@pytest.mark.parametrize("profile, stream_library", [(P2403, "1902"), (P1902, "2403")])
+def test_library_version_in_the_stream_must_match_the_detected_profile(profile, stream_library: str) -> None:
+    lines = restamp(passing_events(), schema=profile.ordinary_schema, library=stream_library)
+    result = runner.validate_event_lines(lines, EXPECTED, profile)
+    assert not result.ok
+    assert any("unsupported Testing Library version" in failure and repr(profile.library) in failure
+               for failure in result.failures), result.failures
+
+
+def test_profile_table_is_consistent_with_the_derived_exports() -> None:
+    assert runner.TESTING_LIBRARY_VERSIONS == {"1902", "2403"}
+    assert runner.SCHEMA_VERSIONS == {"6.3.0", "6.4.0"}
+    assert (P1902.ordinary_schema, P1902.hosted_schema, P1902.filtered_xctest_report_optional) == ("6.3.0", "6.3.0", False)
+    assert (P2403.ordinary_schema, P2403.hosted_schema, P2403.filtered_xctest_report_optional) == ("6.4.0", "6.3.0", True)
+
+
+# MARK: Interface detection
+
+def make_platform(root: Path, interfaces: dict[str, str] | None, *, create_modules: bool = True) -> str:
+    platform = root / "platform"
+    modules = platform / "Developer/Library/Frameworks/Testing.framework/Modules/Testing.swiftmodule"
+    if create_modules:
+        modules.mkdir(parents=True)
+    for name, text in (interfaces or {}).items():
+        (modules / name).write_text(text, encoding="utf-8")
+    return str(platform)
+
+
+def stub_xcrun(monkeypatch: pytest.MonkeyPatch, *, stdout: str, returncode: int = 0) -> list[list[str]]:
+    calls: list[list[str]] = []
+    original_run = subprocess.run
+
+    def fake_run(argv, *args, **kwargs):
+        if argv[:1] != ["xcrun"]:
+            return original_run(argv, *args, **kwargs)
+        calls.append(list(argv))
+        return subprocess.CompletedProcess(argv, returncode, stdout, "")
+
+    monkeypatch.setattr(runner.subprocess, "run", fake_run)
+    return calls
+
+
+def interface(version: str) -> str:
+    return f"// swift-interface-format-version: 1.0\n// swift-module-flags: -module-name Testing -user-module-version {version} -enable-library-evolution\n"
+
+
+@pytest.mark.parametrize("version", ["1902", "2403"])
+def test_detect_testing_profile_reads_the_public_interface_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str,
+) -> None:
+    platform = make_platform(tmp_path, {
+        "arm64e-apple-macos.swiftinterface": interface(version),
+        "x86_64-apple-macos.swiftinterface": interface(version),
+        "arm64e-apple-macos.private.swiftinterface": interface("0001"),
+    })
+    calls = stub_xcrun(monkeypatch, stdout=platform + "\n")
+    profile, evidence = REAL_DETECT()
+    assert calls == [["xcrun", "--show-sdk-platform-path"]]
+    assert profile is runner.TOOLCHAIN_PROFILES[version]
+    assert evidence["profile"] == version and evidence["platform_path"] == platform
+    assert len(evidence["interfaces"]) == 2 and set(evidence["interfaces"].values()) == {version}
+
+
+@pytest.mark.parametrize("interfaces, message", [
+    ({"a.swiftinterface": "// no version token\n"}, "carries 0 -user-module-version tokens"),
+    ({"a.swiftinterface": interface("1902") + interface("2403")}, "carries 2 -user-module-version tokens"),
+    ({"a.swiftinterface": "-user-module-version\n"}, "carries 0 -user-module-version tokens"),
+    ({"a.swiftinterface": "x-user-module-version 2403\n"}, "carries 0 -user-module-version tokens"),
+    ({"a.swiftinterface": interface("1902"), "b.swiftinterface": interface("2403")}, "disagree on the library version"),
+    ({"a.swiftinterface": interface("24030")}, "unsupported Testing Library version '24030'"),
+    ({"a.swiftinterface": interface("240")}, "unsupported Testing Library version '240'"),
+    ({"a.private.swiftinterface": interface("2403")}, "no public Testing.framework interface"),
+    ({}, "no public Testing.framework interface"),
+], ids=["missing", "conflicting-in-file", "malformed", "glued-prefix", "disagreeing-files",
+        "prefix-collision-24030", "truncated-240", "private-only", "empty-dir"])
+def test_detect_testing_profile_rejects_unusable_interfaces(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interfaces: dict, message: str,
+) -> None:
+    stub_xcrun(monkeypatch, stdout=make_platform(tmp_path, interfaces))
+    with pytest.raises(runner.RunnerError, match=message):
+        REAL_DETECT()
+
+
+@pytest.mark.parametrize("stdout, returncode", [("", 0), ("/somewhere\n", 1)], ids=["empty-path", "nonzero"])
+def test_detect_testing_profile_rejects_a_failed_xcrun(
+    monkeypatch: pytest.MonkeyPatch, stdout: str, returncode: int,
+) -> None:
+    stub_xcrun(monkeypatch, stdout=stdout, returncode=returncode)
+    with pytest.raises(runner.RunnerError, match="show-sdk-platform-path failed"):
+        REAL_DETECT()
+
+
+def test_detect_testing_profile_rejects_an_unreadable_interface_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stub_xcrun(monkeypatch, stdout=make_platform(tmp_path, None, create_modules=False))
+    with pytest.raises(runner.RunnerError, match="cannot read Testing.framework interfaces"):
+        REAL_DETECT()
+
+
+def test_xcrun_launch_failure_is_a_runner_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def explode(argv, *args, **kwargs):
+        raise FileNotFoundError("xcrun")
+
+    monkeypatch.setattr(runner.subprocess, "run", explode)
+    with pytest.raises(runner.RunnerError, match="show-sdk-platform-path failed"):
+        REAL_DETECT()
+
+
+# MARK: Completion summary and XCTest report policy
+
+@pytest.mark.parametrize("profile, text, filtered, ok", [
+    (P2403, NO_REPORT_STDOUT, True, True),
+    (P2403, NO_REPORT_STDOUT + LEGACY_REPORT, True, True),
+    (P2403, NO_REPORT_STDOUT + LEGACY_REPORT, False, True),
+    (P2403, NO_REPORT_STDOUT, False, False),
+    (P2403, NO_REPORT_STDOUT + "Executed 1 test, with 0 failures\n", True, False),
+    (P2403, NO_REPORT_STDOUT + "Executed 0 tests, with 1 failures\n", True, False),
+    (P2403, NO_REPORT_STDOUT + "Executed 1 test, with 0 failures\n", False, False),
+    (P1902, NO_REPORT_STDOUT, True, False),
+    (P1902, NO_REPORT_STDOUT, False, False),
+    (P1902, NO_REPORT_STDOUT + LEGACY_REPORT, True, True),
+], ids=["2403-filtered-bare", "2403-filtered-report", "2403-unfiltered-report", "2403-unfiltered-bare",
+        "2403-filtered-nonzero-tests", "2403-filtered-nonzero-failures", "2403-unfiltered-nonzero",
+        "1902-filtered-bare", "1902-unfiltered-bare", "1902-report"])
+def test_stdout_xctest_report_policy_per_profile(profile, text: str, filtered: bool, ok: bool) -> None:
+    failures = runner.validate_stdout(text, 2, 2, profile, filtered)
+    assert (failures == []) is ok, failures
+    if not ok and "Executed" not in text:
+        assert any("no legacy XCTest execution report" in failure for failure in failures)
+
+
+def test_stdout_summary_is_still_required_under_a_filtered_2403_run() -> None:
+    assert runner.validate_stdout("", 2, 2, P2403, True)
+    assert runner.validate_stdout(NO_REPORT_STDOUT.replace("2 tests", "1 test"), 2, 2, P2403, True)
+
+
+@pytest.mark.parametrize("text, stderr, profile, expected", [
+    ("", WARNING + "\n", P2403, []),
+    ("", "noise\n" + WARNING + "\nmore\n", P2403, []),
+    (LEGACY_REPORT, "", P2403, []),
+    ("", WARNING + " (extra)\n", P2403, ["no legacy XCTest execution report on probe stdout"]),
+    ("", "prefix " + WARNING + "\n", P2403, ["no legacy XCTest execution report on probe stdout"]),
+    ("", "", P2403, ["no legacy XCTest execution report on probe stdout"]),
+    ("unexpected output\n", WARNING + "\n", P2403, ["no legacy XCTest execution report on probe stdout"]),
+    ("Executed 1 test, with 0 failures\n", WARNING + "\n", P2403,
+     ["legacy XCTest probe reported nonzero tests or failures"]),
+    ("", WARNING + "\n", P1902, ["no legacy XCTest execution report on probe stdout"]),
+], ids=["warning", "warning-among-lines", "report", "warning-suffixed", "warning-prefixed", "empty",
+        "stdout-plus-warning", "nonzero-report", "1902-warning-only"])
+def test_legacy_probe_rule_per_profile(text: str, stderr: str, profile, expected: list[str]) -> None:
+    assert runner.validate_legacy_probe(text, profile, stderr) == expected
+
+
+# MARK: Discovery
+
+def test_xctest_listing_gets_a_specific_error_and_other_bad_lines_the_generic_one() -> None:
+    with pytest.raises(runner.RunnerError, match="XCTest test discovered"):
+        runner.parse_list_output(f"{NORMAL}\nProbeTests.LegacyTests/testOne\n")
+    for bad in ["garbage line", "ProbeTests.Suite/test one", "ProbeTests.Suite/test-one", "ProbeTests.Suite", "Suite/"]:
+        with pytest.raises(runner.RunnerError, match="unrecognized test identifier"):
+            runner.parse_list_output(bad + "\n")
+
+
+# MARK: Partitions under the 2403 profile
+
+def _run_ordinary(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, profile: str, *, events: list[str] | None = None,
+    stdout: str = NO_REPORT_STDOUT, filtered: bool = True, returncode: int = 0,
+) -> runner.PartitionResult:
+    package = tmp_path / "package"
+    package.mkdir()
+    output = tmp_path / "logs"
+    output.mkdir()
+    lines = events if events is not None else stamped_events(profile, "swift-test")
+    partition = runner.Partition("p", tuple(EXPECTED), runner.suite_filter("MainWindowFeatureTests.ActivitySuite") if filtered else None)
+
+    def fake_run_process(argv, cwd, timeout, stdout_path, stderr_path, env=None):
+        Path(stdout_path).write_text(stdout, encoding="utf-8")
+        Path(stderr_path).write_text("", encoding="utf-8")
+        Path(argv[argv.index("--event-stream-output-path") + 1]).write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return returncode, False, 0.01
+
+    monkeypatch.setattr(runner, "run_process", fake_run_process)
+    return runner._execute_partition("swift", str(package), partition, 5, str(output), 1,
+                                     profile=runner.TOOLCHAIN_PROFILES[profile])
+
+
+def test_2403_ordinary_filtered_partition_passes_without_an_xctest_block(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _run_ordinary(monkeypatch, tmp_path, "2403")
+    assert result.ok, result.failures
+    assert result.backend == "swift-test"
+
+
+@pytest.mark.parametrize("kwargs, expected", [
+    ({"filtered": False}, "no legacy XCTest execution report"),
+    ({"stdout": NO_REPORT_STDOUT + "Executed 2 tests, with 1 failures\n"}, "XCTest"),
+    ({"returncode": 1}, "swift-test exited with 1"),
+    ({"events": restamp(passing_events(), schema="6.3.0", library="2403")}, "unsupported event-stream schema"),
+    ({"events": restamp(passing_events(), schema="6.4.0", library="1902")}, "unsupported Testing Library version"),
+], ids=["unfiltered-no-report", "nonzero-report", "nonzero-exit", "old-schema", "old-library"])
+def test_2403_ordinary_partition_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict, expected: str,
+) -> None:
+    result = _run_ordinary(monkeypatch, tmp_path, "2403", **kwargs)
+    assert not result.ok
+    assert any(expected in failure for failure in result.failures), result.failures
+
+
+def test_1902_ordinary_partition_still_requires_the_xctest_block_when_filtered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result = _run_ordinary(monkeypatch, tmp_path, "1902", stdout=NO_REPORT_STDOUT)
+    assert not result.ok
+    assert any("no legacy XCTest execution report" in failure for failure in result.failures)
+    (tmp_path / "again").mkdir()
+    assert _run_ordinary(monkeypatch, tmp_path / "again", "1902", stdout=stdout_summary()).ok
+
+
+def test_2403_hosted_partition_passes_with_6_3_0_stream_and_warning_only_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, calls = _run_fake_host_partition(
+        monkeypatch, tmp_path, profile="2403", probe_stdout="", probe_stderr=WARNING + "\n",
+    )
+    assert result.ok, result.failures
+    assert result.backend == "appkit-host"
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("kwargs, expected", [
+    ({"probe_stdout": "unexpected\n", "probe_stderr": WARNING + "\n"}, "no legacy XCTest execution report"),
+    ({"probe_stdout": "", "probe_stderr": "other warning\n"}, "no legacy XCTest execution report"),
+    ({"probe_stdout": "", "probe_stderr": WARNING + "\n", "probe_returncode": 1}, "legacy XCTest probe failed (exit 1"),
+    ({"probe_stdout": "Executed 1 test, with 0 failures\n"}, "nonzero tests or failures"),
+    ({"event_lines": stamped_events("2403", "swift-test"), "probe_stderr": WARNING + "\n"},
+     "unsupported event-stream schema"),
+], ids=["stdout-plus-warning", "wrong-warning", "probe-nonzero-exit", "nonzero-report", "ordinary-schema-on-host"])
+def test_2403_hosted_partition_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict, expected: str,
+) -> None:
+    kwargs.setdefault("probe_stdout", "")
+    result, _ = _run_fake_host_partition(monkeypatch, tmp_path, profile="2403", **kwargs)
+    assert not result.ok
+    assert any(expected in failure for failure in result.failures), result.failures
+
+
+def test_1902_hosted_probe_without_a_report_still_fails_even_with_the_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    result, _ = _run_fake_host_partition(monkeypatch, tmp_path, probe_stdout="", probe_stderr=WARNING + "\n")
+    assert not result.ok
+    assert any("no legacy XCTest execution report" in failure for failure in result.failures)
+
+
+HOSTED_IDS = [APPROVAL_SUITE + "/testApproval()", APPROVAL_SUITE + "/testBlockedApproval()"]
+
+
+@pytest.mark.parametrize("kwargs, expected", [
+    ({"event_lines": [line for line in stamped_events("2403", "appkit-host", HOSTED_IDS)
+                      if not ('"testEnded"' in line and HOSTED_IDS[1] in line)]}, "unfinished test"),
+    ({"host_stderr": ""}, "host stderr has no Swift Testing completion summary"),
+    ({"defaults_line": None}, "no defaults receipt"),
+    ({"host_returncode": 9}, "appkit-host exited with 9"),
+    ({"event_lines": stamped_events("2403", "appkit-host", HOSTED_IDS[:1])}, "missing function definition"),
+], ids=["unfinished", "no-summary", "no-receipt", "nonzero-host", "missing-identity"])
+def test_existing_hosted_rejections_also_hold_under_the_2403_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kwargs: dict, expected: str,
+) -> None:
+    result, _ = _run_fake_host_partition(monkeypatch, tmp_path, profile="2403", probe_stdout="",
+                                         probe_stderr=WARNING + "\n", **kwargs)
+    assert not result.ok
+    assert any(expected in failure for failure in result.failures), result.failures
+
+
+@pytest.mark.parametrize("kwargs, message", [
+    ({"omit": PARAM}, "missing execution"),
+    ({"skip": NORMAL}, "was skipped"),
+    ({"issue": NORMAL}, "issue recorded"),
+])
+def test_existing_stream_rejections_also_hold_under_2403(kwargs: dict, message: str) -> None:
+    lines = restamp(passing_events(**kwargs), schema="6.4.0", library="2403")
+    result = runner.validate_event_lines(lines, EXPECTED, P2403)
+    assert not result.ok
+    assert any(message in failure for failure in result.failures)
+
+
+def test_prepare_appkit_host_checks_the_interface_against_the_active_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "profile"
+    swift, package, outputs = _fake_host_setup_environment(root, monkeypatch, bundle_name=P2403.host_bundle)
+    (root / "logs").mkdir()
+    with pytest.raises(runner.RunnerError, match="requires Testing Library 2403 public interface"):
+        runner.prepare_appkit_host(swift, str(package), str(root / "logs"), time.monotonic() + 10, {}, P2403)
+
+    (Path(outputs["platform"]) / "Developer/Library/Frameworks/Testing.framework/Modules/Testing.swiftmodule"
+     / "arm64.swiftinterface").write_text(interface("2403"), encoding="utf-8")
+    evidence: dict = {}
+    runner.prepare_appkit_host(swift, str(package), str(root / "logs"), time.monotonic() + 10, evidence, P2403)
+    assert evidence["compatibility"]["testing_library_version"] == "2403"
+    assert evidence["compatibility"]["schema"] == "6.3.0"
+    with pytest.raises(runner.RunnerError, match="requires Testing Library 1902 public interface"):
+        runner.prepare_appkit_host(swift, str(package), str(root / "logs"), time.monotonic() + 10, {})
+
+
+# MARK: Host bundle and rpaths per profile
+
+def test_profiles_name_their_host_bundle_and_extra_rpaths() -> None:
+    assert P1902.host_bundle == "MainWindowFeaturePackageTests.xctest"
+    assert P2403.host_bundle == "MainWindowFeatureTests.xctest"
+    assert P1902.host_extra_rpaths == ()
+    assert P2403.host_extra_rpaths == ("Developer/usr/lib",)
+
+
+@pytest.mark.parametrize("key", ["1902", "2403"])
+def test_prepare_appkit_host_uses_the_profile_bundle_and_rpaths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str,
+) -> None:
+    profile = runner.TOOLCHAIN_PROFILES[key]
+    swift, package, outputs = _fake_host_setup_environment(tmp_path, monkeypatch, bundle_name=profile.host_bundle)
+    modules = (Path(outputs["platform"]) / "Developer/Library/Frameworks/Testing.framework/Modules/"
+               "Testing.swiftmodule/arm64.swiftinterface")
+    modules.write_text(interface(key), encoding="utf-8")
+    (tmp_path / "logs").mkdir()
+    host = runner.prepare_appkit_host(swift, str(package), str(tmp_path / "logs"), time.monotonic() + 10, {}, profile)
+    assert host.bundle == outputs["bundle"]
+    assert host.bundle.endswith(f"{profile.host_bundle}/Contents/MacOS/{profile.host_bundle.removesuffix('.xctest')}")
+
+    framework_dir = str(Path(outputs["platform"]) / "Developer/Library/Frameworks")
+    base = [outputs["compiler"], "-parse-as-library", "-sdk", outputs["sdk"],
+            str(Path(runner.__file__).parent / "support" / "AppKitTestHost.swift"), "-F", framework_dir,
+            "-framework", "Testing", "-Xlinker", "-rpath", "-Xlinker", framework_dir]
+    extra = (["-Xlinker", "-rpath", "-Xlinker", str(Path(outputs["platform"]) / "Developer/usr/lib")]
+             if key == "2403" else [])
+    compile_argv = outputs["compile_argv"]
+    assert compile_argv[:len(base)] == base
+    assert compile_argv[len(base):-2] == extra
+    assert compile_argv[-2] == "-o"
+
+
+@pytest.mark.parametrize("key, other", [("1902", "2403"), ("2403", "1902")])
+def test_prepare_appkit_host_rejects_the_other_profiles_bundle_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, other: str,
+) -> None:
+    profile = runner.TOOLCHAIN_PROFILES[key]
+    swift, package, outputs = _fake_host_setup_environment(
+        tmp_path, monkeypatch, bundle_name=runner.TOOLCHAIN_PROFILES[other].host_bundle)
+    modules = (Path(outputs["platform"]) / "Developer/Library/Frameworks/Testing.framework/Modules/"
+               "Testing.swiftmodule/arm64.swiftinterface")
+    modules.write_text(interface(key), encoding="utf-8")
+    (tmp_path / "logs").mkdir()
+    with pytest.raises(runner.RunnerError, match=f"AppKit host test bundle is missing: .*{profile.host_bundle}"):
+        runner.prepare_appkit_host(swift, str(package), str(tmp_path / "logs"), time.monotonic() + 10, {}, profile)

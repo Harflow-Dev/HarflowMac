@@ -5,17 +5,26 @@ Builds the package's tests once, discovers every Swift Testing test identifier
 with ``swift test list --skip-build``, and runs them either as one guarded
 aggregate process (``--mode aggregate``) or as one fresh process per suite
 (``--mode suites``). A partition passes only when its process exits zero, its
-event stream (schema 6.3.0 as probed; Testing Library 1902) defines every
+event stream (the schema of the detected toolchain profile) defines every
 discovered identity exactly once and executes each exactly once with no
-recorded issues, no failed suites and no skips, the legacy XCTest run reports
-0 tests and 0 failures, and the human completion summary reports the exact
+recorded issues, no failed suites and no skips, every legacy XCTest report
+shows 0 tests and 0 failures (a report is required except for filtered runs
+under Testing Library 2403, see below), and the human completion summary reports the exact
 discovered logical count. Everything unrecognized fails the run: unsupported
 event schemas, unknown toolchain versions, malformed listings, duplicate or
 empty discovery, filters that do not partition the discovery set exactly, and
 missing or truncated streams. Exit-code-only acceptance is never a fallback.
 
-Probed facts this encodes (Swift 6.3.3 / Testing Library 1902): list output is one target-qualified
-identifier per line with no source suffix; event-stream definition ids carry a
+Toolchain profiles, keyed by the Testing Library version read once per run from the public
+Testing.framework interfaces: "1902" (Xcode 26: ordinary and hosted schema 6.3.0, an XCTest report
+in every run) and "2403" (Xcode 27: ordinary schema 6.4.0, hosted schema 6.3.0 because the host pins
+it, an XCTest report required only for unfiltered runs). Under 2403 a filtered run may print no XCTest
+block, so its XCTest-absence evidence is discovery (XCTest methods are listed and rejected by the id
+grammar) plus, for hosted partitions, the legacy probe (reports all 0/0, or empty stdout and the
+exact "No matching test cases were run" warning). Any other version fails before the build.
+
+Probed facts this encodes (Swift 6.3.3 / Testing Library 1902, re-probed on 2403): list
+output is one target-qualified identifier per line with no source suffix; event-stream definition ids carry a
 final source-location segment that must be stripped for identity comparison;
 parameterized functions count once regardless of argument cases; disabled tests
 count once and emit an explicit testSkipped; suite start/end events ride the
@@ -42,6 +51,7 @@ import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import Sequence
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -54,13 +64,16 @@ __all__ = [
     "SCHEMA_VERSIONS",
     "SUITE_TIMEOUT_SECONDS",
     "TESTING_LIBRARY_VERSIONS",
+    "TOOLCHAIN_PROFILES",
     "Partition",
     "PartitionResult",
     "RunnerCleanupUnverified",
     "RunnerError",
     "RunnerResult",
+    "ToolchainProfile",
     "ValidationResult",
     "build_partitions",
+    "detect_testing_profile",
     "main",
     "owned_cleanup_unverified",
     "parse_list_output",
@@ -72,8 +85,33 @@ __all__ = [
     "validate_stdout",
 ]
 
-SCHEMA_VERSIONS = {"6.3.0"}
-TESTING_LIBRARY_VERSIONS = {"1902"}
+
+@dataclass(frozen=True)
+class ToolchainProfile:
+    """Evidence rules for one Testing Library version: schema per backend, XCTest report policy."""
+
+    library: str
+    ordinary_schema: str
+    hosted_schema: str
+    filtered_xctest_report_optional: bool
+    host_bundle: str  # test bundle name under the bin path (SwiftPM build system dependent)
+    host_extra_rpaths: tuple[str, ...] = ()  # platform-relative dirs added to the host's rpaths
+
+
+TOOLCHAIN_PROFILES = MappingProxyType({
+    "1902": ToolchainProfile("1902", "6.3.0", "6.3.0", False, "MainWindowFeaturePackageTests.xctest"),
+    "2403": ToolchainProfile("2403", "6.4.0", "6.3.0", True, "MainWindowFeatureTests.xctest",
+                             ("Developer/usr/lib",)),
+})
+DEFAULT_PROFILE = TOOLCHAIN_PROFILES["1902"]
+# Derived and exported for compatibility only; validation uses the active profile.
+SCHEMA_VERSIONS = frozenset(
+    schema for profile in TOOLCHAIN_PROFILES.values()
+    for schema in (profile.ordinary_schema, profile.hosted_schema)
+)
+TESTING_LIBRARY_VERSIONS = frozenset(TOOLCHAIN_PROFILES)
+INTERFACE_VERSION_TOKEN = re.compile(r"(?<!\S)-user-module-version (\S+)")
+NO_MATCHING_TESTS_WARNING = "warning: No matching test cases were run"
 
 BUILD_TIMEOUT_SECONDS = 600
 DISCOVERY_TIMEOUT_SECONDS = 600
@@ -194,6 +232,7 @@ STDOUT_SUMMARY = re.compile(
 )
 XCTEST_EXECUTED = re.compile(r"Executed (\d+) tests?, with (\d+) failures")
 LIBRARY_VERSION = re.compile(r"Testing Library Version: (\S+)")
+XCTEST_LISTED_ID = re.compile(rf"^{_SEGMENT}/[A-Za-z0-9_]+$")
 
 
 class RunnerError(Exception):
@@ -263,6 +302,51 @@ class RunnerResult:
     failures: list[str] = field(default_factory=list)
     manifest_path: str | None = None
     host_setup: dict = field(default_factory=dict)
+    toolchain: dict = field(default_factory=dict)
+
+
+def testing_interface_versions(platform: str) -> dict[str, str]:
+    """Map every public Testing.framework interface under the platform path to its module version."""
+    modules = os.path.join(platform, "Developer", "Library", "Frameworks", "Testing.framework",
+                           "Modules", "Testing.swiftmodule")
+    try:
+        names = sorted(name for name in os.listdir(modules) if name.endswith(".swiftinterface")
+                       and not name.endswith(".private.swiftinterface"))
+    except OSError as error:
+        raise RunnerError(f"cannot read Testing.framework interfaces: {error}") from error
+    if not names:
+        raise RunnerError(f"no public Testing.framework interface under {modules}")
+    versions: dict[str, str] = {}
+    for name in names:
+        path = os.path.join(modules, name)
+        tokens = set(INTERFACE_VERSION_TOKEN.findall(_read_text(path, strict=True)))
+        if len(tokens) != 1:
+            raise RunnerError(f"{path} carries {len(tokens)} -user-module-version tokens, expected 1")
+        versions[path] = tokens.pop()
+    return versions
+
+
+def detect_testing_profile() -> tuple[ToolchainProfile, dict]:
+    """Read the selected toolchain's Testing Library version once; unknown or mixed versions fail."""
+    try:
+        probe = subprocess.run(["xcrun", "--show-sdk-platform-path"], capture_output=True,
+                               text=True, timeout=60, check=False)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RunnerError(f"xcrun --show-sdk-platform-path failed: {error}") from error
+    platform = probe.stdout.strip()
+    if probe.returncode != 0 or not platform:
+        raise RunnerError(f"xcrun --show-sdk-platform-path failed (exit {probe.returncode})")
+    interfaces = testing_interface_versions(platform)
+    found = set(interfaces.values())
+    if len(found) != 1:
+        raise RunnerError(f"Testing.framework interfaces disagree on the library version: {interfaces}")
+    key = found.pop()
+    if key not in TOOLCHAIN_PROFILES:
+        raise RunnerError(
+            f"unsupported Testing Library version {key!r} (supported: {sorted(TOOLCHAIN_PROFILES)}) "
+            "— toolchain not certified for this guard"
+        )
+    return TOOLCHAIN_PROFILES[key], {"profile": key, "platform_path": platform, "interfaces": interfaces}
 
 
 def suite_identity(test_id: str) -> str:
@@ -294,6 +378,10 @@ def parse_list_output(text: str) -> list[str]:
         if not line.strip():
             continue
         if not DISCOVERED_ID_PATTERN.match(line):
+            if XCTEST_LISTED_ID.match(line):
+                raise RunnerError(
+                    f"XCTest test discovered (not supported by the guarded runner): {line!r}"
+                )
             raise RunnerError(f"unrecognized test identifier in discovery output: {line!r}")
         if line in seen:
             raise RunnerError(f"duplicate discovered test identifier: {line!r}")
@@ -359,7 +447,10 @@ def _first_message(payload: dict) -> tuple[object, object]:
     return messages[0].get("symbol"), messages[0].get("text")
 
 
-def validate_event_lines(lines: Sequence[str], expected_ids: Sequence[str]) -> ValidationResult:
+def validate_event_lines(
+    lines: Sequence[str], expected_ids: Sequence[str],
+    profile: ToolchainProfile = DEFAULT_PROFILE, backend: str = "swift-test",
+) -> ValidationResult:
     """Validate one partition's JSONL event stream against its discovered identities.
 
     Every expected identity must be defined exactly once (source-suffix
@@ -368,8 +459,10 @@ def validate_event_lines(lines: Sequence[str], expected_ids: Sequence[str]) -> V
     validation failure. Suite definition/start/end events are tracked but never
     inflate coverage. runStarted must come first, runEnded last and passing,
     with logical test and suite counts equal to the expected set and the suite
-    definitions.
+    definitions. Every record must carry the profile's schema for the backend
+    (hosted: ``appkit-host``) and runStarted the profile's library version.
     """
+    schema = profile.hosted_schema if backend == "appkit-host" else profile.ordinary_schema
     result = ValidationResult(ok=False)
     failures = result.failures
     expected = list(expected_ids)
@@ -400,10 +493,10 @@ def validate_event_lines(lines: Sequence[str], expected_ids: Sequence[str]) -> V
             failures.append(f"line {index}: event stream record is not an object")
             continue
         version = record.get("version")
-        if version not in SCHEMA_VERSIONS:
+        if version != schema:
             failures.append(
                 f"line {index}: unsupported event-stream schema version {version!r} "
-                f"(supported: {sorted(SCHEMA_VERSIONS)})"
+                f"(expected {schema!r} for {backend} on Testing Library {profile.library})"
             )
         kind = record.get("kind")
         payload = record.get("payload")
@@ -490,11 +583,10 @@ def validate_event_lines(lines: Sequence[str], expected_ids: Sequence[str]) -> V
                     library_version_seen = True
                     version_text = match.group(1)
                     result.testing_library_version = version_text
-                    if version_text not in TESTING_LIBRARY_VERSIONS:
+                    if version_text != profile.library:
                         failures.append(
                             f"line {index}: unsupported Testing Library version "
-                            f"{version_text!r} (supported: "
-                            f"{sorted(TESTING_LIBRARY_VERSIONS)}) — toolchain not "
+                            f"{version_text!r} (expected {profile.library!r}) — toolchain not "
                             "certified for this guard"
                         )
             continue
@@ -646,9 +738,14 @@ def validate_event_lines(lines: Sequence[str], expected_ids: Sequence[str]) -> V
 
 
 def validate_stdout(
-    text: str, expected_tests: int, expected_suites: int | None
+    text: str, expected_tests: int, expected_suites: int | None,
+    profile: ToolchainProfile = DEFAULT_PROFILE, filtered: bool = False,
 ) -> list[str]:
-    """Validate a partition's captured stdout: exact summary plus 0/0 XCTest."""
+    """Validate a partition's captured stdout: exact summary plus 0/0 XCTest.
+
+    The XCTest report is required unless the profile allows its absence for a filtered run;
+    every report present must be 0/0 either way.
+    """
     failures: list[str] = []
     matches = list(STDOUT_SUMMARY.finditer(text))
     if not matches:
@@ -669,7 +766,7 @@ def validate_stdout(
                 f"stdout summary reports {suites} suites, expected {expected_suites}"
             )
     executed = list(XCTEST_EXECUTED.finditer(text))
-    if not executed:
+    if not executed and not (filtered and profile.filtered_xctest_report_optional):
         failures.append("no legacy XCTest execution report on stdout")
     for match in executed:
         tests, test_failures = int(match.group(1)), int(match.group(2))
@@ -878,7 +975,8 @@ def order_partitions_for_execution(package: str, partitions: list[Partition]) ->
 
 
 def prepare_appkit_host(swift: str, package: str, output_dir: str,
-                        deadline: float, evidence: dict) -> AppKitHost:
+                        deadline: float, evidence: dict,
+                        profile: ToolchainProfile = DEFAULT_PROFILE) -> AppKitHost:
     """Build, sign and activation-check an isolated synchronous AppKit application."""
     def stage(name, argv, env=None):
         remaining = deadline - time.monotonic()
@@ -913,18 +1011,18 @@ def prepare_appkit_host(swift: str, package: str, output_dir: str,
         raise RunnerError("AppKit host compiler and package Swift versions differ")
     framework_dir = os.path.join(platform, "Developer", "Library", "Frameworks")
     testing = os.path.join(framework_dir, "Testing.framework", "Testing")
-    modules = os.path.join(framework_dir, "Testing.framework", "Modules", "Testing.swiftmodule")
-    interfaces = [os.path.join(modules, name) for name in os.listdir(modules)
-                  if name.endswith(".swiftinterface") and not name.endswith(".private.swiftinterface")]
-    if not os.path.isfile(testing) or not interfaces or not all(
-        "-user-module-version 1902" in _read_text(path, strict=True) for path in interfaces
-    ):
-        raise RunnerError("AppKit host requires Testing Library 1902 public interface")
+    requirement = f"AppKit host requires Testing Library {profile.library} public interface"
+    try:
+        interface_versions = testing_interface_versions(platform)
+    except RunnerError as error:
+        raise RunnerError(f"{requirement}: {error}") from error
+    if not os.path.isfile(testing) or set(interface_versions.values()) != {profile.library}:
+        raise RunnerError(requirement)
     evidence["compatibility"] = {"compiler_version": version, "testing_image": testing,
-                                 "testing_library_version": "1902", "schema": "6.3.0"}
+                                 "testing_library_version": profile.library, "schema": profile.hosted_schema}
     build_path = stage("host-build-path", [swift, "build", "--show-bin-path"])
-    bundle = os.path.join(build_path, "MainWindowFeaturePackageTests.xctest", "Contents",
-                          "MacOS", "MainWindowFeaturePackageTests")
+    bundle = os.path.join(build_path, profile.host_bundle, "Contents", "MacOS",
+                          os.path.splitext(profile.host_bundle)[0])
     if not os.path.isfile(bundle):
         raise RunnerError(f"AppKit host test bundle is missing: {bundle}")
     module_resources = os.path.join(build_path, HOSTED_RESOURCE_BUNDLE)
@@ -941,7 +1039,10 @@ def prepare_appkit_host(swift: str, package: str, output_dir: str,
     source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "support", "AppKitTestHost.swift")
     stage("host-compile", [compiler, "-parse-as-library", "-sdk", sdk, source, "-F", framework_dir,
                            "-framework", "Testing", "-Xlinker", "-rpath", "-Xlinker",
-                           framework_dir, "-o", executable])
+                           framework_dir]
+          + [flag for rpath in profile.host_extra_rpaths
+             for flag in ("-Xlinker", "-rpath", "-Xlinker", os.path.join(platform, rpath))]
+          + ["-o", executable])
     # The production loaders resolve Bundle.resourceURL inside an .app, i.e.
     # Contents/Resources; development-build fallback is deliberately absent, so
     # the built module bundle must be inside the app before it is sealed by
@@ -1006,10 +1107,19 @@ def prepare_appkit_host(swift: str, package: str, output_dir: str,
     return AppKitHost(executable, bundle, testing, environment)
 
 
-def validate_legacy_probe(text: str) -> list[str]:
-    """Require genuine legacy-only execution reports, each containing zero tests/failures."""
+def validate_legacy_probe(
+    text: str, profile: ToolchainProfile = DEFAULT_PROFILE, stderr: str = ""
+) -> list[str]:
+    """Require legacy-only execution reports, each with zero tests/failures.
+
+    Profiles with optional filtered reports also accept empty stdout plus the exact
+    "No matching test cases were run" warning line on stderr.
+    """
     reports = list(XCTEST_EXECUTED.finditer(text))
     if not reports:
+        if (profile.filtered_xctest_report_optional and not text.strip()
+                and NO_MATCHING_TESTS_WARNING in stderr.splitlines()):
+            return []
         return ["no legacy XCTest execution report on probe stdout"]
     return ["legacy XCTest probe reported nonzero tests or failures"
             for report in reports if int(report.group(1)) or int(report.group(2))]
@@ -1082,6 +1192,7 @@ def _execute_partition(
     output_dir: str,
     index: int,
     host: AppKitHost | None = None,
+    profile: ToolchainProfile = DEFAULT_PROFILE,
 ) -> PartitionResult:
     """Run one guarded swift test process and validate its evidence."""
     result = PartitionResult(
@@ -1115,7 +1226,9 @@ def _execute_partition(
         result.legacy_probe_timed_out = expired
         if code != 0 or expired:
             result.failures.append(f"legacy XCTest probe failed (exit {code}, timed_out={expired})")
-        result.failures.extend(validate_legacy_probe(_read_text(result.legacy_probe_stdout, strict=False)))
+        result.failures.extend(validate_legacy_probe(
+            _read_text(result.legacy_probe_stdout, strict=False), profile,
+            _read_text(result.legacy_probe_stderr, strict=False)))
         if result.failures or time.monotonic() >= deadline:
             result.duration_seconds = timeout - max(0, deadline - time.monotonic())
             result.timed_out = expired or time.monotonic() >= deadline
@@ -1153,7 +1266,7 @@ def _execute_partition(
     except UnicodeDecodeError:
         result.failures.append("event stream is not valid UTF-8")
         return result
-    validation = validate_event_lines(events_text.splitlines(), partition.ids)
+    validation = validate_event_lines(events_text.splitlines(), partition.ids, profile, result.backend)
     result.suites = validation.suites
     result.skipped = validation.skipped
     result.failures.extend(validation.failures)
@@ -1163,7 +1276,8 @@ def _execute_partition(
         result.failures.extend(validate_host_defaults_receipt(host_stderr))
     else:
         result.failures.extend(
-            validate_stdout(stdout_text, expected_tests=len(partition.ids), expected_suites=result.suites)
+            validate_stdout(stdout_text, expected_tests=len(partition.ids), expected_suites=result.suites,
+                            profile=profile, filtered=partition.filter_expression is not None)
         )
     result.ok = not result.failures
     return result
@@ -1200,6 +1314,13 @@ def run_package(
     overall = RunnerResult(
         ok=False, package=package, mode=mode, output_dir=os.path.abspath(output_dir)
     )
+
+    try:
+        profile, overall.toolchain = detect_testing_profile()
+    except (RunnerError, OSError, UnicodeDecodeError) as error:
+        overall.failures.append(f"toolchain rejected: {error}")
+        _write_manifest(overall)
+        return overall
 
     build_deadline = time.monotonic() + build_timeout
     build_stdout = os.path.join(overall.output_dir, "build.stdout.log")
@@ -1279,7 +1400,7 @@ def run_package(
             return overall
     if hosted_present:
         try:
-            host = prepare_appkit_host(swift, package, overall.output_dir, build_deadline, overall.host_setup)
+            host = prepare_appkit_host(swift, package, overall.output_dir, build_deadline, overall.host_setup, profile)
         except (RunnerError, OSError, UnicodeDecodeError) as error:
             if owned_cleanup_unverified:
                 raise RunnerCleanupUnverified("host setup has unverified process cleanup") from error
@@ -1311,7 +1432,7 @@ def run_package(
         try:
             result = _execute_partition(
                 swift, package, partition, partition_timeout, overall.output_dir, index,
-                host=host if is_hosted else None,
+                host=host if is_hosted else None, profile=profile,
             )
         except RunnerCleanupUnverified:
             raise
@@ -1353,6 +1474,7 @@ def _write_manifest(result: RunnerResult) -> None:
         "discovered_suites": result.discovered_suites,
         "failures": result.failures,
         "host_setup": result.host_setup,
+        "toolchain": result.toolchain,
         "partitions": [
             {
                 "name": partition.name,
