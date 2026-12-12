@@ -54,6 +54,8 @@ import Testing
         await waitUntil(timeout: 5) { fixture.switches().count == 3 }
         // then
         #expect(fixture.switches().map(\.isEnabled) == [true, true, true])
+        await waitUntil(timeout: 5) { !fixture.texts().isEmpty }
+        #expect(!fixture.texts().isEmpty, "the text lookup must see the rendered texts before an absence is asserted")
         #expect(!fixture.texts().contains(NotificationRowPresentation(state: .denied).detail))
     }
 
@@ -89,7 +91,9 @@ import Testing
         defer { fixture.close() }
         // when
         await waitUntil(timeout: 5) { fixture.switches().count == 3 }
+        await waitUntil(timeout: 5) { !fixture.texts().isEmpty }
         // then
+        #expect(!fixture.texts().isEmpty, "the text lookup must see the rendered texts before an absence is asserted")
         #expect(!fixture.texts().contains(detail))
     }
 
@@ -143,6 +147,7 @@ import Testing
 
     private func makeFixture(_ viewModel: GeneralSettingsViewModelMock) -> Fixture {
         _ = NSApplication.shared
+        let enhancedLease = NativeAXTree.enableEnhancedAccessibility()
         let host = NSHostingView(rootView: AnyView(
             GeneralSettingsView(viewModel)
                 .frame(maxWidth: HfRadius.Metrics.settingsContentMaxWidth)
@@ -154,7 +159,7 @@ import Testing
         window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFront(nil)
-        return Fixture(host: host, window: window)
+        return Fixture(host: host, window: window, enhancedLease: enhancedLease)
     }
 
     private struct SwitchState: Equatable {
@@ -165,10 +170,13 @@ import Testing
     @MainActor private struct Fixture {
         let host: NSHostingView<AnyView>
         let window: NSWindow
+        /// Held for the fixture's lifetime: SwiftUI exposes its switches and selectable text only while enhanced accessibility is on.
+        let enhancedLease: NativeAXTree.EnhancedLease
 
         func close() {
             window.contentView = nil
             window.close()
+            enhancedLease.release()
         }
 
         func views() -> [NSView] {
@@ -180,45 +188,26 @@ import Testing
             views().compactMap { $0 as? NSScrollView }
         }
 
-        /// Accessibility switches in document order. AppKit-backed switches report the button role with a
-        /// numeric value (0 or 1) and no subrole; the localised role description is not relied on.
+        /// Accessibility switches in document order. With enhanced accessibility on, a SwiftUI toggle reports the checkbox
+        /// role with the toggle subrole and a numeric value (0 or 1); an AppKit-backed switch reports the button role with no
+        /// subrole and the same numeric value. The localised role description is not relied on.
         func switches() -> [SwitchState] {
-            elements().compactMap { element -> SwitchState? in
-                guard attribute(element, .role) as? String == NSAccessibility.Role.button.rawValue,
-                      attribute(element, .subrole) == nil,
-                      let value = attribute(element, .value) as? Int else { return nil }
-                return SwitchState(isEnabled: attribute(element, .enabled) as? Bool ?? false, isOn: value == 1)
-            }
-        }
-
-        /// Values of the accessibility static texts (selectable text is exposed as such).
-        func texts() -> [String] {
-            elements()
-                .filter { attribute($0, .role) as? String == NSAccessibility.Role.staticText.rawValue }
-                .compactMap { attribute($0, .value) as? String }
-        }
-
-        /// The legacy informal attribute API is used on purpose: the typed `accessibilityChildren()` and
-        /// `accessibilityRole()` accessors return nothing for the hosting view in this harness, while the
-        /// attribute lookup exposes the scroll area, switches and selectable text.
-        private func attribute(_ element: NSObject, _ attribute: NSAccessibility.Attribute) -> Any? {
-            element.accessibilityAttributeValue(attribute)
-        }
-
-        private func elements() -> [NSObject] {
             host.layoutSubtreeIfNeeded()
-            var result: [NSObject] = []
-            var seen = Set<ObjectIdentifier>()
-            walk(host, &result, &seen, 0)
-            return result
+            return NativeAXTree(root: host, window: window).elements.compactMap { element -> SwitchState? in
+                let role = NativeAXTree.string(element, .role)
+                let subrole = NativeAXTree.string(element, .subrole)
+                let isSwitch = (role == NSAccessibility.Role.checkBox.rawValue
+                        && [NSAccessibility.Subrole.toggle.rawValue, NSAccessibility.Subrole.switch.rawValue].contains(subrole))
+                    || (role == NSAccessibility.Role.button.rawValue && subrole == nil)
+                guard isSwitch, let value = (NativeAXTree.rawValue(element) as? NSNumber)?.intValue else { return nil }
+                return SwitchState(isEnabled: NativeAXTree.isEnabled(element) ?? false, isOn: value == 1)
+            }
         }
 
-        private func walk(_ element: NSObject, _ result: inout [NSObject], _ seen: inout Set<ObjectIdentifier>, _ depth: Int) {
-            guard depth < 40, seen.insert(ObjectIdentifier(element)).inserted else { return }
-            result.append(element)
-            for case let child as NSObject in attribute(element, .children) as? [Any] ?? [] {
-                walk(child, &result, &seen, depth + 1)
-            }
+        /// Values of the accessibility static texts (selectable text is exposed as such), each text counted once.
+        func texts() -> [String] {
+            host.layoutSubtreeIfNeeded()
+            return NativeAXTree(root: host, window: window).staticTexts()
         }
 
         private func collect(_ view: NSView) -> [NSView] {

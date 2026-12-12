@@ -32,9 +32,9 @@ struct M04StateMatrixHostedTests {
             _ = NSApplication.shared
             let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
             let previous = NSApplication.shared.accessibilityAttributeValue(enhanced)
-            NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+            let enhancedLease = NativeAXTree.enableEnhancedAccessibility()
             let diagnostic = M04ReadinessDiagnostic.make(state: state, size: size, dark: dark, previousAX: previous)
-            defer { NSApplication.shared.accessibilitySetValue(previous, forAttribute: enhanced) }
+            defer { enhancedLease.release() }
             let fixture = makeFixture(state)
             let coordinator = fixture.coordinator
             coordinator.sidebarViewModel.appAppearance = dark ? .dark : .light
@@ -346,6 +346,12 @@ struct M04StateMatrixHostedTests {
     }
 
     private func assertNavigationGeometry(_ window: NSWindow, host: NSView, collapsed: Bool, name: String) throws {
+        // Positive witness for the absence checks below: the window walk reaches the toolbar's own item views.
+        let toolbarViews = (window.toolbar?.items ?? []).compactMap(\.view)
+        #expect(!toolbarViews.isEmpty, "The shell window must have toolbar item views to witness the window walk")
+        let reached = Set(tree(window).map(ObjectIdentifier.init))
+        #expect(toolbarViews.contains { reached.contains(ObjectIdentifier($0)) },
+                "The window walk must reach toolbar item views, or absence checks on toolbar controls would be vacuous")
         let settings = try #require(tree(window).first { matches($0, "Settings") })
         let frame = try #require(accessibilityFrame(settings))
         let content = window.convertToScreen(host.bounds)
@@ -464,6 +470,7 @@ struct M04StateMatrixHostedTests {
 
     /// A guarded string-attribute probe through the selector ABI.
     private func axText(of object: NSObject, _ attribute: String) -> String? {
+        if let known = NativeAXTree.Attribute(rawValue: attribute) { return NativeAXTree.string(object, known) }
         let selector = NSSelectorFromString(attribute)
         guard object.responds(to: selector) else { return nil }
         return object.perform(selector)?.takeUnretainedValue() as? String
@@ -489,27 +496,12 @@ struct M04StateMatrixHostedTests {
     func contains(_ text: String, in window: NSWindow) -> Bool { tree(window).contains { matches($0, text) } }
 
     func matches(_ object: NSObject, _ text: String) -> Bool {
-        ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].contains { key in
-            let selector = NSSelectorFromString(key)
-            guard object.responds(to: selector) else { return false }
-            return object.perform(selector)?.takeUnretainedValue() as? String == text
-        }
+        [NativeAXTree.Attribute.label, .title, .value].contains { NativeAXTree.string(object, $0) == text }
     }
 
     func tree(_ root: NSObject) -> [NSObject] {
-        var visited = Set<ObjectIdentifier>()
-        func collect(_ object: NSObject) -> [NSObject] {
-            guard visited.insert(ObjectIdentifier(object)).inserted else { return [] }
-            var result = [object]
-            if let window = object as? NSWindow, let content = window.contentView { result += collect(content) }
-            if let view = object as? NSView { result += view.subviews.flatMap(collect) }
-            let selector = NSSelectorFromString("accessibilityChildren")
-            if object.responds(to: selector), let children = object.perform(selector)?.takeUnretainedValue() as? [NSObject] {
-                result += children.flatMap(collect)
-            }
-            return result
-        }
-        return collect(root)
+        if let window = root as? NSWindow { return NativeAXTree.elements(of: window) }
+        return NativeAXTree(root: root).elements
     }
 
     private func descendants(_ view: NSView) -> [NSView] { view.subviews.flatMap { [$0] + descendants($0) } }

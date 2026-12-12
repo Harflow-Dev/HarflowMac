@@ -18,6 +18,7 @@ extension TaskContinuationHostedTests {
             showRawEvents: {}, toggleInspector: {}, copyTaskID: { readActions.append("id") },
             openRepository: { readActions.append("repository") }, copyRepoPath: { readActions.append("path") })
         let snapshot = TaskDetailToolbarSnapshot(fixture.vm.sut, task: task, showsInspector: false, isRightPane: true)
+        let enhancedLease = NativeAXTree.enableEnhancedAccessibility()
         let controller = NSHostingController(rootView: NavigationStack {
             Text("Read-only task context").background { TaskDetailToolbar(snapshot: snapshot, actions: actions) }
         })
@@ -27,20 +28,13 @@ extension TaskContinuationHostedTests {
         window.isReleasedWhenClosed = false
         window.contentViewController = controller
         window.makeKeyAndOrderFront(nil)
-        defer { window.contentViewController = nil; window.close() }
+        defer { window.contentViewController = nil; window.close(); enhancedLease.release() }
         await waitUntil { window.layoutIfNeeded(); return window.toolbar?.items.isEmpty == false }
         let itemView = try #require(window.toolbar?.items.first { $0.itemIdentifier.rawValue == "task-detail.more" }?.view)
-        await waitUntil { Self.menuButtons(itemView).contains { $0 is NSPopUpButton } }
-        let button = try #require(Self.menuButtons(itemView).first { $0 is NSPopUpButton })
-        let capture = ContinuationMenuCapture(button: button)
-        NotificationCenter.default.addObserver(capture, selector: #selector(ContinuationMenuCapture.didBegin(_:)),
-                                               name: NSMenu.didBeginTrackingNotification, object: nil)
-        let deadline = Timer(timeInterval: 5, target: capture, selector: #selector(ContinuationMenuCapture.expire(_:)), userInfo: nil, repeats: false)
-        RunLoop.main.add(deadline, forMode: .common)
-        RunLoop.main.add(deadline, forMode: .eventTracking)
-        defer { deadline.invalidate(); NotificationCenter.default.removeObserver(capture); capture.menu?.cancelTracking() }
-        button.performClick(nil)
-        let menu = try #require(capture.menu)
+        await waitUntil { !NativeAXTree(root: itemView).elements(role: NSAccessibility.Role.menuButton.rawValue).isEmpty }
+        let node = try #require(NativeAXTree(root: itemView).elements(role: NSAccessibility.Role.menuButton.rawValue).first)
+        let capture = NativeMenuCapture()
+        let menu = try #require(capture.open(pressing: node))
         #expect(!capture.timedOut)
         for item in menu.items where ["Stop task…", "Take over", "Copy resume command"].contains(item.title) {
             #expect(!item.isEnabled, "Uncertain Continue must suppress or disable \(item.title)")
@@ -52,34 +46,5 @@ extension TaskContinuationHostedTests {
             menu.performActionForItem(at: index)
         }
         #expect(readActions == ["id", "repository", "path"])
-    }
-
-    private static func menuButtons(_ view: NSView) -> [NSButton] {
-        (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(menuButtons)
-    }
-}
-
-// MARK: - ContinuationMenuCapture
-
-@MainActor private final class ContinuationMenuCapture: NSObject {
-    var menu: NSMenu?
-    var timedOut = false
-    weak var button: NSButton?
-    init(button: NSButton) { self.button = button }
-
-    @objc func didBegin(_ notification: Notification) {
-        menu = notification.object as? NSMenu
-        perform(#selector(closeTracking(_:)), with: nil, afterDelay: 0, inModes: [.eventTracking])
-    }
-
-    @objc func closeTracking(_: Any?) { escape(); menu?.cancelTracking() }
-    @objc func expire(_: Timer) { timedOut = true; escape(); menu?.cancelTracking(); button?.menu?.cancelTracking() }
-
-    private func escape() {
-        guard let window = button?.window,
-              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                          windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
-                                          isARepeat: false, keyCode: 53) else { return }
-        NSApp.postEvent(event, atStart: true)
     }
 }

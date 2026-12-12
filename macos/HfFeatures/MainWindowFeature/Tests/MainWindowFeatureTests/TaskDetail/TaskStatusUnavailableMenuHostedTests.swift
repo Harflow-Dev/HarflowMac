@@ -33,6 +33,7 @@ extension TaskStatusUnavailableHostedTests {
             showRawEvents: {}, toggleInspector: {}, copyTaskID: { invoked.append(task.taskID) },
             openRepository: { invoked.append("finder") }, copyRepoPath: { invoked.append("path") }
         )
+        let enhancedLease = NativeAXTree.enableEnhancedAccessibility()
         let root = UnavailableMenuHarness(sut: fixture.sut, actions: actions)
         let controller = NSHostingController(rootView: root)
         controller.sceneBridgingOptions = .all
@@ -40,7 +41,7 @@ extension TaskStatusUnavailableHostedTests {
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentViewController = controller
-        defer { fixture.sut.didDisappear(); window.contentViewController = nil; window.close() }
+        defer { fixture.sut.didDisappear(); window.contentViewController = nil; window.close(); enhancedLease.release() }
         fixture.sut.didAppear()
         fixture.tasksSubject.send([task])
         NSApp.activate(ignoringOtherApps: true)
@@ -51,20 +52,14 @@ extension TaskStatusUnavailableHostedTests {
         }
         #expect(fixture.sut.openParentTaskID == "parent")
         let more = try #require(window.toolbar?.items.first { $0.itemIdentifier.rawValue == "task-detail.more" }?.view)
-        await waitUntil { Self.menuButtons(more).contains { $0 is NSPopUpButton } }
-        let button = try #require(Self.menuButtons(more).first { $0 is NSPopUpButton })
-        let capture = UnavailableMenuCapture(button: button)
-        NotificationCenter.default.addObserver(capture, selector: #selector(UnavailableMenuCapture.didBegin(_:)),
-                                               name: NSMenu.didBeginTrackingNotification, object: nil)
-        let deadline = Timer(timeInterval: 5, target: capture, selector: #selector(UnavailableMenuCapture.expire(_:)), userInfo: nil, repeats: false)
-        RunLoop.main.add(deadline, forMode: .common)
-        RunLoop.main.add(deadline, forMode: .eventTracking)
-        defer { deadline.invalidate(); NotificationCenter.default.removeObserver(capture); capture.menu?.cancelTracking() }
+        await waitUntil { !NativeAXTree(root: more).elements(role: NSAccessibility.Role.menuButton.rawValue).isEmpty }
+        let node = try #require(NativeAXTree(root: more).elements(role: NSAccessibility.Role.menuButton.rawValue).first)
 
-        // when — inspect the actual SwiftUI Menu's native tracking menu.
-        button.performClick(nil)
-        let menu = try #require(capture.menu)
+        // when — open the actual SwiftUI Menu through its accessibility press and read the native menu it tracks.
+        let capture = NativeMenuCapture()
+        let menu = try #require(capture.open(pressing: node))
         #expect(!capture.timedOut)
+
         let entries = menu.items.filter { !$0.isSeparatorItem }
         let commands = entries.filter { $0.title != Format.repoName(task.repoPath) }
 
@@ -75,10 +70,6 @@ extension TaskStatusUnavailableHostedTests {
             menu.performActionForItem(at: try #require(menu.items.firstIndex(of: command)))
         }
         #expect(invoked == ["parent", task.taskID, "finder", "path"])
-    }
-
-    private static func menuButtons(_ view: NSView) -> [NSButton] {
-        (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(menuButtons)
     }
 }
 
@@ -93,34 +84,5 @@ private struct UnavailableMenuHarness: View {
                 }
             }
         }
-    }
-}
-
-@MainActor private final class UnavailableMenuCapture: NSObject {
-    var menu: NSMenu?
-    var timedOut = false
-    weak var button: NSButton?
-    init(button: NSButton) { self.button = button }
-
-    @objc func didBegin(_ notification: Notification) {
-        menu = notification.object as? NSMenu
-        perform(#selector(closeTracking(_:)), with: nil, afterDelay: 0, inModes: [.eventTracking])
-    }
-
-    @objc func closeTracking(_: Any?) { escape(); menu?.cancelTracking() }
-
-    @objc func expire(_: Timer) {
-        timedOut = true
-        escape()
-        menu?.cancelTracking()
-        button?.menu?.cancelTracking()
-    }
-
-    private func escape() {
-        guard let window = button?.window,
-              let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                          windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
-                                          isARepeat: false, keyCode: 53) else { return }
-        NSApp.postEvent(event, atStart: true)
     }
 }

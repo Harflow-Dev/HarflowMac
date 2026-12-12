@@ -90,17 +90,10 @@ struct M05ActionsTopBarStateMatrixHostedTests {
     /// repository heading.
     static func menuTitles(_ ctx: M05MatrixRunner.Context) throws -> [String] {
         let view = try #require(ctx.fixture.item(TopBarIntegratedFixture.more)?.view, "no More item \(ctx.name)")
-        func popUps(_ view: NSView) -> [NSPopUpButton] { (view as? NSPopUpButton).map { [$0] } ?? view.subviews.flatMap(popUps) }
-        let button = try #require(popUps(view).first, "no popup button \(ctx.name)")
-        let capture = OverflowTrackingCapture(button: button)
-        NotificationCenter.default.addObserver(capture, selector: #selector(OverflowTrackingCapture.didBegin(_:)),
-                                               name: NSMenu.didBeginTrackingNotification, object: nil)
-        let deadline = Timer(timeInterval: 5, target: capture, selector: #selector(OverflowTrackingCapture.expire(_:)), userInfo: nil, repeats: false)
-        RunLoop.main.add(deadline, forMode: .common)
-        RunLoop.main.add(deadline, forMode: .eventTracking)
-        defer { deadline.invalidate(); NotificationCenter.default.removeObserver(capture); capture.menu?.cancelTracking() }
-        button.performClick(nil)
-        let menu = try #require(capture.menu, "menu did not open \(ctx.name)")
+        let node = try #require(NativeAXTree(root: view).elements(role: NSAccessibility.Role.menuButton.rawValue).first,
+                                "no menu button \(ctx.name)")
+        let capture = NativeMenuCapture()
+        let menu = try #require(capture.open(pressing: node), "menu did not open \(ctx.name)")
         #expect(!capture.timedOut, "menu tracking timed out \(ctx.name)")
         let heading = Format.repoName("/repo")
         return menu.items.filter { !$0.isSeparatorItem && $0.title != heading }.map(\.title)

@@ -416,9 +416,12 @@ import Testing
     ) throws -> CGRect {
         let marker = "Anchor \(anchor.id):"
         let document = try #require(scroll.documentView)
-        let label = try #require(descendants(scroll.documentView ?? scroll)
-.compactMap { $0 as? NSTextField }
-            .first { $0.stringValue.contains(marker) })
+        // The row text is an NSTextField on macOS 26 and selectable SwiftUI text on macOS 27: an AppKit text-interaction view
+        // whose accessibility value is the text. Either way it is an NSView with real geometry.
+        let label = try #require(descendants(scroll.documentView ?? scroll).first { view in
+            if let field = view as? NSTextField { return field.stringValue.contains(marker) }
+            return NativeAXTree.isTextInteractionView(view) && NativeAXTree.string(view, .value)?.contains(marker) == true
+        })
         let labelFrame = label.convert(label.bounds, to: document)
         var view: NSView? = label
         var frame = labelFrame

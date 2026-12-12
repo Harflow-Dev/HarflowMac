@@ -23,6 +23,8 @@ extension WorkflowTests {
         given(useCase).backendIDs.willReturn(["codex", "claude"])
         given(useCase).modelOptions(backend: .any).willReturn([])
         given(useCase).agentUsageSnapshot.willReturn(.init())
+        given(useCase).agentUsagePublisher().willReturn(Just(.init()).eraseToAnyPublisher())
+        given(useCase).callerApprovalBackends.willReturn([])
         given(useCase).recordAgentUsage(.any, acknowledgementID: .any).willReturn()
         given(useCase).refreshTasks().willReturn()
         if let runtimeProvider {

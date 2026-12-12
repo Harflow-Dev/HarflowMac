@@ -95,8 +95,7 @@ import Testing
     let window: NSWindow
     private(set) var content: TaskTopBarContent?
     private let tag = TopBarFixtures.tag(TopBarFixtures.Writer(), TopBarIntegratedFixture.conversation)
-    private let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-    private let previousEnhanced: Any?
+    private let enhancedLease: NativeAXTree.EnhancedLease
     private var controller: NSHostingController<AnyView>?
 
     /// Mounts the scenario and waits until the principal and the task toolbar have drawn.
@@ -107,8 +106,7 @@ import Testing
     init(_ config: Config, harness injected: TaskDetailVMTests.SUT? = nil, prepare: ((TaskDetailVMTests.SUT) -> Void)? = nil) async {
         _ = NSApplication.shared
         self.config = config
-        self.previousEnhanced = NSApplication.shared.accessibilityAttributeValue(enhanced)
-        NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+        self.enhancedLease = NativeAXTree.enableEnhancedAccessibility()
         let harness = injected ?? TaskDetailVMTests().makeSUT(chrome: .standalone)
         self.harness = harness
         if injected == nil {
@@ -183,7 +181,7 @@ import Testing
     func close() {
         window.contentViewController = nil
         window.close()
-        NSApplication.shared.accessibilitySetValue(previousEnhanced, forAttribute: enhanced)
+        enhancedLease.release()
         controller = nil
         scratch.remove()
     }

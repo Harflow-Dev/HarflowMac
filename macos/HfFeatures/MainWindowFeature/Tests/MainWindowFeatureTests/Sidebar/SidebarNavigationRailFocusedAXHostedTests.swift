@@ -166,23 +166,20 @@ struct SidebarNavigationRailFocusedAXHostedTests {
         let window: NSWindow
         let host: NSView
         let viewModel: RailAppearanceCountingViewModel
-        let enhanced: NSAccessibility.Attribute
-        let previousEnhanced: Any?
+        let enhancedLease: NativeAXTree.EnhancedLease
 
-        /// Closes only this fixture's own hosted window and restores the enhanced-user-interface
-        /// value; menus are cancelled exclusively through the probe's owned menu, never globally.
+        /// Closes only this fixture's own hosted window and releases the enhanced-user-interface
+        /// claim; menus are cancelled exclusively through the probe's owned menu, never globally.
         func teardown() {
             window.contentViewController = nil
             window.close()
-            NSApplication.shared.accessibilitySetValue(previousEnhanced, forAttribute: enhanced)
+            enhancedLease.release()
         }
     }
 
     private func hostRail() -> RailFixture {
         _ = NSApplication.shared
-        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        let previousEnhanced = NSApplication.shared.accessibilityAttributeValue(enhanced)
-        NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+        let enhancedLease = NativeAXTree.enableEnhancedAccessibility()
         let viewModel = RailAppearanceCountingViewModel()
         let controller = NSHostingController(rootView: SidebarNavigationRail(viewModel, expand: {}))
         controller.sceneBridgingOptions = .all
@@ -196,26 +193,14 @@ struct SidebarNavigationRailFocusedAXHostedTests {
         window.orderFront(nil)
         window.makeKey()
         NSApp.activate(ignoringOtherApps: true)
-        return RailFixture(window: window, host: host, viewModel: viewModel,
-                           enhanced: enhanced, previousEnhanced: previousEnhanced)
+        return RailFixture(window: window, host: host, viewModel: viewModel, enhancedLease: enhancedLease)
     }
 
     // MARK: - Public AX probing
 
     private func tree(_ root: NSObject) -> [NSObject] {
-        var visited = Set<ObjectIdentifier>()
-        func collect(_ object: NSObject) -> [NSObject] {
-            guard visited.insert(ObjectIdentifier(object)).inserted else { return [] }
-            var result = [object]
-            if let window = object as? NSWindow, let content = window.contentView { result += collect(content) }
-            if let view = object as? NSView { result += view.subviews.flatMap(collect) }
-            let selector = NSSelectorFromString("accessibilityChildren")
-            if object.responds(to: selector), let children = object.perform(selector)?.takeUnretainedValue() as? [NSObject] {
-                result += children.flatMap(collect)
-            }
-            return result
-        }
-        return collect(root)
+        if let window = root as? NSWindow { return NativeAXTree.elements(of: window) }
+        return NativeAXTree(root: root).elements
     }
 
     private func matches(_ object: NSObject, title: String) -> Bool {
@@ -296,9 +281,7 @@ struct SidebarNavigationRailFocusedAXHostedTests {
     }
 
     private func accessibilityString(_ object: NSObject, _ key: String) -> String? {
-        let selector = NSSelectorFromString(key)
-        guard object.responds(to: selector) else { return nil }
-        return object.perform(selector)?.takeUnretainedValue() as? String
+        NativeAXTree.Attribute(rawValue: key).flatMap { NativeAXTree.string(object, $0) }
     }
 }
 

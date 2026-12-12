@@ -57,25 +57,11 @@ extension TopBarIntegratedFixture {
 
     /// `root` and everything reachable through accessibility children and subviews.
     func elements(in root: NSObject) -> [NSObject] {
-        var result: [NSObject] = []
-        var seen = Set<ObjectIdentifier>()
-        var queue: [NSObject] = [root]
-        while let next = queue.popLast(), result.count < 6000 {
-            guard seen.insert(ObjectIdentifier(next)).inserted else { continue }
-            result.append(next)
-            let children = NSSelectorFromString("accessibilityChildren")
-            if next.responds(to: children), let kids = next.perform(children)?.takeUnretainedValue() as? [NSObject] {
-                queue.append(contentsOf: kids)
-            }
-            if let view = next as? NSView { queue.append(contentsOf: view.subviews) }
-        }
-        return result
+        NativeAXTree(root: root, window: window).elements
     }
 
     func string(_ object: NSObject, _ property: String) -> String? {
-        let selector = NSSelectorFromString(property)
-        guard object.responds(to: selector) else { return nil }
-        return object.perform(selector)?.takeUnretainedValue() as? String
+        NativeAXTree.Attribute(rawValue: property).flatMap { NativeAXTree.string(object, $0) }
     }
 
     func label(_ object: NSObject) -> String? { string(object, "accessibilityLabel") }
@@ -106,10 +92,7 @@ extension TopBarIntegratedFixture {
 
     /// The screen frame an accessibility element reports.
     func screenFrame(ofElement object: NSObject) -> CGRect? {
-        if let accessible = object as? any NSAccessibilityProtocol { return accessible.accessibilityFrame() }
-        guard object.responds(to: NSSelectorFromString("accessibilityFrame")),
-              let value = object.value(forKey: "accessibilityFrame") as? NSValue else { return nil }
-        return value.rectValue
+        NativeAXTree.screenFrame(of: object)
     }
 
     // MARK: The window's own accessibility tree

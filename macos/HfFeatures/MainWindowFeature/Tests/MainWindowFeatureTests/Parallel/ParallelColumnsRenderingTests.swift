@@ -125,8 +125,7 @@ import Testing
             summary: String(repeating: "A long settled result remains independently readable.\n", count: 100) + "RESULT-END",
             onTapTakeover: {}, onTapOpenTask: {}
         )
-        let previousEnhanced = NSApplication.shared.accessibilityAttributeValue(NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
-        NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        let enhancedLease = NativeAXTree.enableEnhancedAccessibility()
         let host = NSHostingView(rootView: ParallelColumnView(model: model.withChrome(.inspector)).frame(width: 520, height: 700))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 520, height: 700),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -136,7 +135,7 @@ import Testing
         defer {
             window.contentView = nil
             window.close()
-            NSApplication.shared.accessibilitySetValue(previousEnhanced, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+            enhancedLease.release()
         }
 
         // when
@@ -183,16 +182,14 @@ import Testing
             id: task.taskID, task: task, title: "Lane result", subtitle: "Claude", isBusy: false,
             outcomeMessage: nil, showPrompt: false, rows: rows, activityRows: ActivityRowsBuilder.build(from: rows), liveStep: nil,
             isLoading: false, summary: "LANE-RESULT-TEXT", onTapTakeover: nil, onTapOpenTask: {})
-        let enhanced = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        let previousEnhanced = NSApplication.shared.accessibilityAttributeValue(enhanced)
-        NSApplication.shared.accessibilitySetValue(true, forAttribute: enhanced)
+        let enhancedLease = NativeAXTree.enableEnhancedAccessibility()
         let host = NSHostingView(rootView: ParallelColumnView(model: model).frame(width: 520, height: 700))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 520, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
         defer {
             window.contentView = nil
             window.close()
-            NSApplication.shared.accessibilitySetValue(previousEnhanced, forAttribute: enhanced)
+            enhancedLease.release()
         }
 
         // when
@@ -212,6 +209,52 @@ import Testing
                 accessibilityString(object, $0)?.contains("Take over in terminal") == true
             }
         }, "a lane offers no inline Take over")
+    }
+
+    /// Positive witnesses for the absence checks of the lane test above: the same lookups find those needles when the inspector
+    /// chrome draws them, so a missing needle in a lane is not a blind spot of the lookup.
+    @Test func givenTheInspectorChrome_whenTheSameLookupsRun_thenTheResultAndTakeoverNeedlesAreFound() async throws {
+        // given
+        _ = NSApplication.shared
+        let task = TaskInfo(.object([
+            "task_id": .string("inspector-result"), "backend": .string("claude"),
+            "status": .string("completed"), "session_id": .string("session")
+        ]))!
+        let rows = (0 ..< 4).map { index in
+            ConversationTimelineRow(id: "row-\(index)", taskID: task.taskID, timestamp: nil,
+                kind: .item(PreviewFixtures.textItem("Activity row \(index)", seq: index)), live: false)
+        }
+        let model = ParallelColumnModel(
+            id: task.taskID, task: task, title: "Inspector result", subtitle: "Claude", isBusy: false,
+            outcomeMessage: nil, showPrompt: false, rows: rows, activityRows: ActivityRowsBuilder.build(from: rows), liveStep: nil,
+            isLoading: false, summary: "LANE-RESULT-TEXT", onTapTakeover: {}, onTapOpenTask: {})
+        let enhancedLease = NativeAXTree.enableEnhancedAccessibility()
+        let host = NSHostingView(rootView: ParallelColumnView(model: model.withChrome(.inspector)).frame(width: 520, height: 700))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 520, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; window.contentView = host; window.orderFront(nil)
+        defer {
+            window.contentView = nil
+            window.close()
+            enhancedLease.release()
+        }
+
+        // when
+        await DisplayFrames.waitForPresentedFrame()
+        await waitUntil(timeout: 5) {
+            host.layoutSubtreeIfNeeded()
+            return allAccessibilityObjects(in: host).contains { accessibilityString($0, "accessibilityValue")?.contains("LANE-RESULT-TEXT") == true }
+        }
+
+        // then
+        #expect(allAccessibilityObjects(in: host).contains { object in
+            ["accessibilityLabel", "accessibilityValue"].contains { accessibilityString(object, $0)?.contains("LANE-RESULT-TEXT") == true }
+        })
+        #expect(allAccessibilityObjects(in: host).contains { accessibilityString($0, "accessibilityLabel") == "Result" })
+        #expect(allAccessibilityObjects(in: host).contains { object in
+            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].contains {
+                accessibilityString(object, $0)?.contains("Take over in terminal") == true
+            }
+        })
     }
 
     @Test(arguments: ["", " \n\t "])
@@ -437,26 +480,11 @@ import Testing
     private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 
     private func allAccessibilityObjects(in root: NSView) -> [NSObject] {
-        var result: [NSObject] = []
-        var seen = Set<ObjectIdentifier>()
-        for view in descendants(root) {
-            for object in accessibilityTree(view) where seen.insert(ObjectIdentifier(object)).inserted { result.append(object) }
-        }
-        return result
-    }
-
-    private func accessibilityTree(_ object: NSObject) -> [NSObject] {
-        var result = [object]
-        let selector = NSSelectorFromString("accessibilityChildren")
-        guard object.responds(to: selector), let children = object.perform(selector)?.takeUnretainedValue() as? [Any] else { return result }
-        for child in children { if let child = child as? NSObject { result += accessibilityTree(child) } }
-        return result
+        NativeAXTree(root: root).elements
     }
 
     private func accessibilityString(_ object: NSObject, _ key: String) -> String? {
-        let selector = NSSelectorFromString(key)
-        guard object.responds(to: selector) else { return nil }
-        return object.perform(selector)?.takeUnretainedValue() as? String
+        NativeAXTree.Attribute(rawValue: key).flatMap { NativeAXTree.string(object, $0) }
     }
 }
 

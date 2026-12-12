@@ -252,13 +252,8 @@ import Testing
         }
     }
 
+    /// The elements VoiceOver would announce for `label`, a selectable text counted once.
     private func matchingElements(in fixture: RedesignHost, label: String) -> [NSObject] {
-        var seen = Set<ObjectIdentifier>()
-        return fixture.elements(in: fixture.host).filter { object in
-            guard seen.insert(ObjectIdentifier(object)).inserted else { return false }
-            return ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].contains { property in
-                fixture.string(object, property) == label
-            }
-        }
+        fixture.tree.distinctElements(matching: label)
     }
 }

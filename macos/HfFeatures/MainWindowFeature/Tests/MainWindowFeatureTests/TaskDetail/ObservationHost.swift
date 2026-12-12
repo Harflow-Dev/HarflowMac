@@ -10,7 +10,7 @@ final class ObservationHost {
     let host: NSView
     let window: NSWindow
     private let requestedSize: NSSize
-    private let previousEnhancedInterface: Any?
+    private let enhancedLease: NativeAXTree.EnhancedLease
     private let previousActivationPolicy: NSApplication.ActivationPolicy
     private var previousCaptureSignature: [UInt8]?
 
@@ -19,10 +19,7 @@ final class ObservationHost {
         self.requestedSize = NSSize(width: width, height: height)
         self.previousActivationPolicy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.regular)
-        self.previousEnhancedInterface = NSApplication.shared.accessibilityAttributeValue(
-            NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        )
-        NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        self.enhancedLease = NativeAXTree.enableEnhancedAccessibility()
         let controller = NSHostingController(rootView: AnyView(view.frame(width: width, height: height)))
         controller.sceneBridgingOptions = .all
         controller.sizingOptions = []
@@ -44,8 +41,7 @@ final class ObservationHost {
     func close() {
         window.contentViewController = nil
         window.close()
-        NSApplication.shared.accessibilitySetValue(previousEnhancedInterface,
-            forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        enhancedLease.release()
         NSApp.setActivationPolicy(previousActivationPolicy)
     }
 
@@ -65,7 +61,7 @@ final class ObservationHost {
 
     func find(_ text: String) -> NSObject? {
         let matches = objects().filter { object in
-            ["accessibilityLabel", "accessibilityTitle", "accessibilityValue"].contains { string(object, $0) == text }
+            [NativeAXTree.Attribute.label, .title, .value].contains { NativeAXTree.string(object, $0) == text }
         }
         return matches.first { object in
             let role = string(object, "accessibilityRole")
@@ -75,52 +71,23 @@ final class ObservationHost {
 
     /// Finds an accessibility element by its `accessibilityIdentifier`.
     func find(identifier: String) -> NSObject? {
-        objects().first { string($0, "accessibilityIdentifier") == identifier }
+        objects().first { NativeAXTree.string($0, .identifier) == identifier }
     }
 
     func objects() -> [NSObject] {
         host.layoutSubtreeIfNeeded()
-        var seen = Set<ObjectIdentifier>()
-        func walk(_ element: NSObject) -> [NSObject] {
-            guard seen.insert(ObjectIdentifier(element)).inserted else { return [] }
-            let selector = NSSelectorFromString("accessibilityChildren")
-            let children = element.responds(to: selector)
-                ? element.perform(selector)?.takeUnretainedValue() as? [Any] ?? [] : []
-            return [element] + children.compactMap { $0 as? NSObject }.flatMap(walk) + ((element as? NSView)?.subviews ?? []).flatMap(walk)
-        }
-        return walk(host)
+        return NativeAXTree(root: host, window: window).elements
     }
 
+    /// An accessibility attribute read as text; label and title are never read on selectable text views.
     func string(_ object: NSObject, _ name: String) -> String? {
-        if let accessible = object as? any NSAccessibilityProtocol {
-            switch name {
-            case "accessibilityLabel": return accessible.accessibilityLabel()
-            case "accessibilityTitle": return accessible.accessibilityTitle()
-            case "accessibilityValue": return accessible.accessibilityValue() as? String
-            case "accessibilityRole": return accessible.accessibilityRole()?.rawValue
-            default: break
-            }
-        }
-        let selector = NSSelectorFromString(name)
-        guard object.responds(to: selector) else { return nil }
-        return object.perform(selector)?.takeUnretainedValue() as? String
+        guard let attribute = NativeAXTree.Attribute(rawValue: name) else { return nil }
+        return NativeAXTree.string(object, attribute)
     }
 
-    func press(_ object: NSObject) -> Bool {
-        if let accessible = object as? any NSAccessibilityProtocol { return accessible.accessibilityPerformPress() }
-        let selector = NSSelectorFromString("accessibilityPerformPress")
-        guard object.responds(to: selector) else { return false }
-        typealias Press = @convention(c) (AnyObject, Selector) -> Bool
-        let implementation = unsafeBitCast(object.method(for: selector), to: Press.self)
-        return implementation(object, selector)
-    }
+    func press(_ object: NSObject) -> Bool { NativeAXTree.press(object) }
 
-    func frame(_ object: NSObject) -> CGRect? {
-        if let accessible = object as? any NSAccessibilityProtocol { return window.convertFromScreen(accessible.accessibilityFrame()) }
-        guard object.responds(to: NSSelectorFromString("accessibilityFrame")),
-              let value = object.value(forKey: "accessibilityFrame") as? NSValue else { return nil }
-        return window.convertFromScreen(value.rectValue)
-    }
+    func frame(_ object: NSObject) -> CGRect? { NativeAXTree.frame(of: object, in: window) }
 
     func isFocused(_ object: NSObject) -> Bool? {
         if let accessible = object as? any NSAccessibilityProtocol { return accessible.isAccessibilityFocused() }

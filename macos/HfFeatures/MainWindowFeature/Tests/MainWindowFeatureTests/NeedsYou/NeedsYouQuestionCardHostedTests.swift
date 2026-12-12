@@ -47,6 +47,7 @@ import Testing
             let send = try #require(page.element("Send answer"))
             let enabled = try #require(Self.isEnabled(send))
             #expect(!enabled)
+            #expect(page.element("Your answer") != nil, "witness for the absences asserted in the offered and answered paths")
         case .offered:
             #expect(page.element("retry") != nil && page.element("switch") != nil)
             #expect(page.element("Your answer") == nil)

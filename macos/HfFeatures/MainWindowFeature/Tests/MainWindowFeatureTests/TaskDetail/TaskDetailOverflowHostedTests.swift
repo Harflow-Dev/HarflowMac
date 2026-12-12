@@ -20,6 +20,7 @@ import Testing
             copyTaskID: { invoked.append(task.taskID) }, openRepository: { invoked.append("finder") },
             copyRepoPath: { invoked.append("path") }
         )
+        let enhancedLease = NativeAXTree.enableEnhancedAccessibility()
         let controller = NSHostingController(rootView: NavigationStack {
             Text("Activity").background {
                 TaskDetailToolbar(snapshot: TaskDetailToolbarSnapshot(vm, task: task, showsInspector: false, isRightPane: true), actions: actions)
@@ -32,22 +33,15 @@ import Testing
         window.contentViewController = controller
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        defer { window.contentViewController = nil; window.close() }
+        defer { window.contentViewController = nil; window.close(); enhancedLease.release() }
         await waitUntil { window.layoutIfNeeded(); return NSApp.isActive && window.isKeyWindow && window.toolbar?.items.isEmpty == false }
         #expect(window.toolbar?.items.contains { $0.itemIdentifier.rawValue == "task-detail.takeover" } == false)
         let view = try #require(window.toolbar?.items.first { $0.itemIdentifier.rawValue == "task-detail.more" }?.view)
-        await waitUntil { Self.buttons(view).contains { $0 is NSPopUpButton } }
-        let button = try #require(Self.buttons(view).first { $0 is NSPopUpButton })
-        // when: open the actual SwiftUI Menu's native popup, capturing only its owned tracking notification.
-        let capture = OverflowTrackingCapture(button: button)
-        NotificationCenter.default.addObserver(capture, selector: #selector(OverflowTrackingCapture.didBegin(_:)),
-                                               name: NSMenu.didBeginTrackingNotification, object: nil)
-        let deadline = Timer(timeInterval: 5, target: capture, selector: #selector(OverflowTrackingCapture.expire(_:)), userInfo: nil, repeats: false)
-        RunLoop.main.add(deadline, forMode: .common)
-        RunLoop.main.add(deadline, forMode: .eventTracking)
-        defer { deadline.invalidate(); NotificationCenter.default.removeObserver(capture); capture.menu?.cancelTracking() }
-        button.performClick(nil)
-        let menu = try #require(capture.menu)
+        await waitUntil { !NativeAXTree(root: view).elements(role: NSAccessibility.Role.menuButton.rawValue).isEmpty }
+        let node = try #require(NativeAXTree(root: view).elements(role: NSAccessibility.Role.menuButton.rawValue).first)
+        // when: open the actual SwiftUI Menu through its accessibility press and capture the native menu it tracks.
+        let capture = NativeMenuCapture()
+        let menu = try #require(capture.open(pressing: node))
         #expect(!capture.timedOut)
         let entries = menu.items.filter { !$0.isSeparatorItem }
         let repository = try #require(entries.first { $0.title == Format.repoName(task.repoPath) })
@@ -62,9 +56,5 @@ import Testing
             menu.performActionForItem(at: try #require(menu.items.firstIndex(of: command)))
         }
         #expect(invoked == ["stop", "takeover", "parent", "resume", task.taskID, "finder", "path"])
-    }
-
-    private static func buttons(_ view: NSView) -> [NSButton] {
-        (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons)
     }
 }

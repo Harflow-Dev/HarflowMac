@@ -20,6 +20,7 @@ import Testing
 
         // then
         #expect(fixture.element("Always present") != nil)
+        #expect(fixture.element("More workflow actions") != nil, "witness for its absence in the run summary")
         #expect(fixture.element("Add on-demand node") != nil)
         #expect(fixture.element("API researcher, pending") != nil)
         #expect(fixture.element("Input to API researcher") == nil)
@@ -258,6 +259,23 @@ import Testing
         #expect(fixture.recoveryTextView?.string.isEmpty == true)
     }
 
+    /// Witness for the "Input to API researcher" absence in the on-demand editor test: an on-demand node has no canvas port, but a canvas
+    /// node with that title does, and the same lookup finds it.
+    @Test func givenACanvasNodeTitledLikeTheOnDemandNode_whenHosted_thenItsInputPortIsFound() async throws {
+        // given
+        let vm = WorkflowPreview.make()
+        let agentID = try #require(vm.nodes.first { $0.type == "agent" }?.id)
+        vm.updateNode(agentID, key: "title", value: .string("API researcher"))
+        let fixture = RedesignHost(WorkflowView(vm), size: CGSize(width: 1200, height: 700))
+        defer { vm.didDisappear(); fixture.close() }
+
+        // when
+        await fixture.settle { fixture.element("Input to API researcher") != nil }
+
+        // then
+        #expect(fixture.element("Input to API researcher") != nil)
+    }
+
     @Test(arguments: [700.0, 1200.0], [ColorScheme.light, .dark])
     func givenEditor_whenTrayRendersAtEditorWidths_thenRolesStayOnOneScrollableRowOutsideCanvas(width: Double, appearance: ColorScheme) async throws {
         // given
@@ -404,15 +422,13 @@ private struct RecoveryOverlayTestHarness<VM: WorkflowViewModel>: View {
     /// `@AppStorage` (the Graph/List mode) never writes the host's standard domain. A test that injects its
     /// own `.defaultAppStorage` on the mounted view overrides it, because the innermost value wins.
     let scratch = ScratchDefaults(label: "RedesignHost")
-    private let previousEnhancedInterface: Any?
+    /// Enhanced accessibility is held for the fixture's lifetime so SwiftUI materialises its accessibility nodes.
+    private let enhancedLease: NativeAXTree.EnhancedLease
     private var previousCaptureSignature: [UInt8]?
 
     init(_ view: some View, size: CGSize, appearance: ColorScheme? = nil) {
         _ = NSApplication.shared
-        self.previousEnhancedInterface = NSApplication.shared.accessibilityAttributeValue(
-            NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        )
-        NSApplication.shared.accessibilitySetValue(true, forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        self.enhancedLease = NativeAXTree.enableEnhancedAccessibility()
         self.host = NSHostingView(rootView: AnyView(view.withPresentationContext().defaultAppStorage(scratch.defaults)))
         self.window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
         if let appearance {
@@ -446,50 +462,34 @@ private struct RecoveryOverlayTestHarness<VM: WorkflowViewModel>: View {
         }
     }
 
+    /// The accessibility tree of the whole fixture, built fresh because the hierarchy changes while SwiftUI settles.
+    var tree: NativeAXTree { NativeAXTree(root: host, window: window) }
+
+    /// `object` and its accessibility subtree (accessibility children only, not subviews): callers combine it with
+    /// `descendants`, so the whole-host union walk is `tree.elements`.
     func elements(in object: NSObject) -> [NSObject] {
-        let selector = NSSelectorFromString("accessibilityChildren")
-        guard object.responds(to: selector), let children = object.perform(selector)?.takeUnretainedValue() as? [NSObject] else { return [object] }
-        return [object] + children.flatMap { elements(in: $0) }
+        NativeAXTree.accessibilitySubtree(of: object)
     }
 
+    /// An accessibility attribute read as text; label and title are never read on selectable text views.
     func string(_ object: NSObject, _ property: String) -> String? {
-        let selector = NSSelectorFromString(property)
-        guard object.responds(to: selector) else { return nil }
-        return object.perform(selector)?.takeUnretainedValue() as? String
+        guard let attribute = NativeAXTree.Attribute(rawValue: property) else { return nil }
+        return NativeAXTree.string(object, attribute)
     }
 
-    func matches(_ object: NSObject, _ label: String) -> Bool {
-        ["accessibilityLabel", "accessibilityTitle", "accessibilityValue", "accessibilityIdentifier"]
-            .contains { string(object, $0) == label }
-    }
+    func matches(_ object: NSObject, _ label: String) -> Bool { NativeAXTree.matches(object, label) }
 
-    func element(_ label: String) -> NSObject? {
-        descendants.flatMap { elements(in: $0) }.first { matches($0, label) }
-    }
+    func element(_ label: String) -> NSObject? { tree.element(label) }
 
-    func frame(_ object: NSObject) -> CGRect? {
-        if let accessible = object as? any NSAccessibilityProtocol { return window.convertFromScreen(accessible.accessibilityFrame()) }
-        guard object.responds(to: NSSelectorFromString("accessibilityFrame")),
-              let value = object.value(forKey: "accessibilityFrame") as? NSValue
-        else { return nil }
-        return window.convertFromScreen(value.rectValue)
-    }
+    func frame(_ object: NSObject) -> CGRect? { NativeAXTree.frame(of: object, in: window) }
 
-    func press(_ object: NSObject) -> Bool {
-        if let accessible = object as? any NSAccessibilityProtocol { return accessible.accessibilityPerformPress() }
-        let selector = NSSelectorFromString("accessibilityPerformPress")
-        guard object.responds(to: selector) else { return false }
-        typealias Press = @convention(c) (AnyObject, Selector) -> Bool
-        let implementation = unsafeBitCast(object.method(for: selector), to: Press.self)
-        return implementation(object, selector)
-    }
+    func press(_ object: NSObject) -> Bool { NativeAXTree.press(object) }
 
     func close() {
         window.contentView = nil
         window.close()
         scratch.remove()
-        NSApplication.shared.accessibilitySetValue(previousEnhancedInterface,
-                                                  forAttribute: NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface"))
+        enhancedLease.release()
     }
 
     func capturePNG(to url: URL) throws {

@@ -300,7 +300,9 @@ func stubRecoveryRunStatus(_ useCase: MockWorkflowUseCase, vm: WorkflowVM) {
         try #require(sidebar.contentView.bounds.origin.y >= 60, "The default sidebar holds a real, stable offset")
 
         let contentView = try #require(fixture.window.contentView)
-        func voiceOverSees(_ label: String) -> Bool { fixture.elements(in: contentView).contains { fixture.matches($0, label) } }
+        func voiceOverSees(_ label: String) -> Bool {
+            !NativeAXTree(root: contentView, window: fixture.window).distinctElements(matching: label).isEmpty
+        }
         await fixture.settle { !voiceOverSees("Assignment for this child") }
         #expect(!voiceOverSees("Assignment for this child"), "The hidden default sidebar is not reachable while a node is selected")
 

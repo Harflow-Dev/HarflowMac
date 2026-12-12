@@ -79,6 +79,7 @@ import Testing
         try await capture(page, name: "accepted-adopted-\(Int(width))-\(dark ? "dark" : "light")")
     }
 
+    // swiftlint:disable:next function_body_length
     @Test func givenUnknownOutcome_whenActualCheckReturnsEmptyThenFails_thenComposerStaysLockedAndContinueNeverReplays() async throws {
         // given
         let fixture = HostedContinuationFixture(result: .failure(.timedOut(tool: "fixture ctl", seconds: 1)))
@@ -108,6 +109,7 @@ import Testing
         #expect(fixture.vm.sut.messageBoxModel.isLocked)
         #expect(fixture.vm.sut.currentTaskID == fixture.sourceID)
         #expect(page.element(Self.unknownBody) != nil)
+        expectLockedPlaceholder(page)
         let launches = await fixture.runner.continueCount
         #expect(launches == 1)
         try await capture(page, name: "unknown-after-check-failure")
@@ -184,6 +186,11 @@ import Testing
         let limit = max(0, table.bounds.maxY - scroll.contentView.bounds.height)
         activityNativeTestScroll(scroll, to: min(max(0, table.rect(ofRow: row).minY), limit))
         table.layoutSubtreeIfNeeded()
+    }
+
+    /// Witness for the absence asserted in `assertRestoredComposer`: while the composer is locked, the same lookup finds its placeholder.
+    func expectLockedPlaceholder(_ page: RedesignHost) {
+        #expect(page.element("Locked until the new session is checked") != nil)
     }
 
     func assertRestoredComposer(_ page: RedesignHost) async throws {
