@@ -85,6 +85,24 @@ import Testing
         return result
     }
 
+    /// A compact description of what the window's toolbar and accessibility tree contain, attached to lookup failures.
+    private func diagnostics(_ window: NSWindow) -> String {
+        let items = window.toolbar?.items ?? []
+        let visible = window.toolbar?.visibleItems?.count ?? -1
+        let itemText = items.map { item in
+            "\(item.itemIdentifier.rawValue) view=\(item.view.map { "\($0.frame)" } ?? "nil") window=\(item.view?.window === window)"
+        }
+        let roots: [NSObject] = items.compactMap(\.view) + [window.contentView].compactMap(\.self)
+        let selector = NSSelectorFromString("accessibilityLabel")
+        var labels: [String] = []
+        for object in roots.flatMap(subtree) where object.responds(to: selector) {
+            if let text = object.perform(selector)?.takeUnretainedValue() as? String, !text.isEmpty { labels.append(text) }
+        }
+        let screen = window.screen?.visibleFrame ?? .zero
+        return "frame=\(window.frame) screen=\(screen) key=\(window.isKeyWindow) visibleItems=\(visible) "
+            + "items=\(itemText) labels=\(labels.prefix(60))"
+    }
+
     private func label(_ window: NSWindow, _ text: String) -> NSObject? {
         let roots: [NSObject] = (window.toolbar?.items.compactMap(\.view) ?? []) + [window.contentView].compactMap(\.self)
         return roots.flatMap(subtree).first { object in
@@ -121,7 +139,7 @@ import Testing
         defer { window.contentViewController = nil; window.close() }
 
         // then
-        #expect(label(window, "Loading Parallel group") != nil)
+        #expect(label(window, "Loading Parallel group") != nil, "\(diagnostics(window))")
         let content = window.contentView.map(subtree) ?? []
         let texts = content.compactMap { object -> String? in
             let selector = NSSelectorFromString("accessibilityLabel")
@@ -156,8 +174,8 @@ import Testing
         defer { window.contentViewController = nil; window.close() }
 
         // then
-        let prompt = try #require(label(window, "View prompt"))
-        let cancel = try #require(label(window, "Cancel all"))
+        let prompt = try #require(label(window, "View prompt"), "\(diagnostics(window))")
+        let cancel = try #require(label(window, "Cancel all"), "\(diagnostics(window))")
         #expect(TaskStoppingHostedTests.isEnabled(prompt) == false)
         #expect(TaskStoppingHostedTests.isEnabled(cancel) == false)
     }
