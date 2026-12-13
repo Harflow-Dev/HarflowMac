@@ -10,7 +10,7 @@ import Testing
 // MARK: - WorkflowMessageLocksHostedTests
 
 /// Hosted visual checks for the approved ordinary workflow message lock routes.
-@MainActor @Suite(.serialized)
+@MainActor @Suite(.serialized, .accessibilityEnhancedUI)
 struct WorkflowMessageLocksHostedTests {
     private enum Surface: Equatable {
         case lanes

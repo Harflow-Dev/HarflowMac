@@ -75,7 +75,7 @@ private final class TopBarAdapter: PendingLaunchesTopBarRouting {
 /// page title and the "Pending launch" badge the VM publishes for the screen shown (HarflowDesign `83d820f`,
 /// `v2/scripts/screens-pending-launches.js` `render()`). With `HARFLOW_PENDING_TOPBAR_CAPTURE_DIR` set it also writes
 /// window captures of the inventory, a qualified detail and the checking detail, light and dark at both approved sizes.
-@MainActor @Suite(.serialized) struct PendingLaunchesTopBarHostedTests {
+@MainActor @Suite(.serialized, .accessibilityEnhancedUI) struct PendingLaunchesTopBarHostedTests {
     static let captureKey = "HARFLOW_PENDING_TOPBAR_CAPTURE_DIR"
     private static let designCommit = "83d820f57e6ec2d82cccd3a1e335128332fdb672"
     private static let designFile = "v2/scripts/screens-pending-launches.js"

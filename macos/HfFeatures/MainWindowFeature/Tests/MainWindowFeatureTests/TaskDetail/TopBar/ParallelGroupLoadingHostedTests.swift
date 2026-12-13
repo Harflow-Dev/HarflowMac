@@ -9,7 +9,7 @@ import Testing
 
 /// The loading skeleton of a Parallel group in the production shell: the same lane frames as the loaded group, one
 /// accessibility element, a disabled composer and disabled toolbar buttons. Needs the AppKit host.
-@MainActor @Suite(.serialized) struct ParallelGroupLoadingHostedTests {
+@MainActor @Suite(.serialized, .accessibilityEnhancedUI) struct ParallelGroupLoadingHostedTests {
     @MainActor @Observable final class LoadedVM: ParallelViewModel {
         var groupName = "release"
         var statusSummary: String?

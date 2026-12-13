@@ -7,7 +7,7 @@ import MonitorCore
 import SwiftUI
 import Testing
 
-@MainActor @Suite(.serialized)
+@MainActor @Suite(.serialized, .accessibilityEnhancedUI)
 struct WorkflowOrchestratorAttentionHostedTests {
     @Test(arguments: [false, true], [ColorScheme.light, .dark])
     func givenAttentionRun_whenHostedAtMinimum_thenCueFitsAndOwnershipStaysExact(waiting: Bool, appearance: ColorScheme) async throws {
