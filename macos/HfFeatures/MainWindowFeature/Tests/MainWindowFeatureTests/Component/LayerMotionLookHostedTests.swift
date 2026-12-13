@@ -14,10 +14,17 @@ import Testing
 /// not composited by that render, so the caret and dot are compared at full ink scaled analytically
 /// by the opacity, against SwiftUI's `.opacity(x)`.
 @MainActor @Suite(.serialized) struct LayerMotionLookHostedTests {
-    /// Measured on this machine (see the `LAYER_MOTION_MEASURED` lines), with headroom.
+    /// Measured locally at 2x (see the `LAYER_MOTION_MEASURED` lines), with headroom. Where a comment cites a
+    /// 1x measurement, it comes from the CI runner (backing scale 1).
     enum Tolerance {
-        /// Ink bounds and glyph size, in points (one pixel at 2x).
-        static let geometry: CGFloat = 0.5
+        /// Ink bounds and glyph size: one pixel of the measured bitmap, in points (0.5 at 2x, 1 at 1x).
+        /// Edge antialiasing moves an ink edge by up to one pixel, so the tolerance follows the raster. Ink
+        /// bounds are whole pixels, so at 1x the tolerance is exactly one pixel, with no sub-pixel headroom
+        /// by construction.
+        static func geometry(scale: CGFloat) -> CGFloat { 1 / scale }
+        /// Scales a tolerance that was measured at 2x and comes from edge antialiasing: such an error is
+        /// a fixed number of pixels wide, so its relative size grows linearly as the pixel gets wider.
+        static func atScale(_ value: Double, scale: CGFloat) -> Double { value * 2 / Double(scale) }
         /// Strongest ink colour of a fully covered pixel, in 8-bit levels.
         static let color: Double = 3
         /// The same at a translucent opacity, where the reference's 8-bit alpha quantises.
@@ -32,13 +39,14 @@ import Testing
         static let caretMax: Double = 75
         /// Caret glyph: mean per-component difference across the raster, in levels (measured 0.29 light, 0.90 dark).
         static let caretMean: Double = 1.2
-        /// Caret glyph: ink area relative difference (measured +2.4% light, +4.4% dark).
+        /// Caret glyph: ink area relative difference (measured +2.4% light, +4.4% dark at 2x), not scaled.
         static let caretArea: Double = 0.06
         /// Anti-aliased shapes: worst single component difference, in levels (measured 10).
         static let shapeMax: Double = 12
         /// Anti-aliased shapes: mean per-component difference, in levels (measured 0.13 at most).
         static let shapeMean: Double = 0.25
-        /// Anti-aliased shapes: ink area relative difference (measured 0.6% at most).
+        /// Anti-aliased shapes: ink area relative difference at 2x (measured 0.6% at most, 1.01% at 1x). The
+        /// error is edge antialiasing, a fixed number of pixels wide, so use `atScale(_:scale:)` for other rasters.
         static let shapeArea: Double = 0.01
     }
 
@@ -119,10 +127,12 @@ import Testing
             Issue.record("\(label): a raster is blank (reference \(reference.inkBounds() != nil), candidate \(candidate.inkBounds() != nil))")
             return
         }
-        #expect(abs(lhs.minX - rhs.minX) <= Tolerance.geometry, "\(label) minX \(lhs) vs \(rhs)")
-        #expect(abs(lhs.minY - rhs.minY) <= Tolerance.geometry, "\(label) minY \(lhs) vs \(rhs)")
-        #expect(abs(lhs.width - rhs.width) <= Tolerance.geometry, "\(label) width \(lhs) vs \(rhs)")
-        #expect(abs(lhs.height - rhs.height) <= Tolerance.geometry, "\(label) height \(lhs) vs \(rhs)")
+        #expect(reference.scale == candidate.scale, "\(label) compared rasters differ in scale")
+        let tolerance = Tolerance.geometry(scale: reference.scale)
+        #expect(abs(lhs.minX - rhs.minX) <= tolerance, "\(label) minX \(lhs) vs \(rhs)")
+        #expect(abs(lhs.minY - rhs.minY) <= tolerance, "\(label) minY \(lhs) vs \(rhs)")
+        #expect(abs(lhs.width - rhs.width) <= tolerance, "\(label) width \(lhs) vs \(rhs)")
+        #expect(abs(lhs.height - rhs.height) <= tolerance, "\(label) height \(lhs) vs \(rhs)")
     }
 
     private func expectStrokeMatch(_ reference: LayerMotionBitmap, _ candidate: LayerMotionBitmap, _ label: String) {
@@ -131,7 +141,9 @@ import Testing
         #expect(reference.meanDifference(from: candidate) <= Tolerance.shapeMean, "\(label) mean difference")
         #expect(reference.maxDifference(from: candidate) <= Tolerance.shapeMax, "\(label) max difference")
         let area = reference.inkArea
-        #expect(area > 0 && abs(candidate.inkArea - area) / area <= Tolerance.shapeArea, "\(label) ink area \(candidate.inkArea) vs \(area)")
+        #expect(reference.scale == candidate.scale, "\(label) compared rasters differ in scale")
+        let areaTolerance = Tolerance.atScale(Tolerance.shapeArea, scale: reference.scale)
+        #expect(area > 0 && abs(candidate.inkArea - area) / area <= areaTolerance, "\(label) ink area \(candidate.inkArea) vs \(area)")
     }
 
     /// The spec a feed wrapper really passes to its layer view.
@@ -338,7 +350,9 @@ import Testing
                     #expect(expected.bitmap.meanDifference(from: scaled) <= Tolerance.shapeMean)
                     #expect(expected.bitmap.maxDifference(from: scaled) <= Tolerance.shapeMax)
                     let area = expected.bitmap.inkArea
-                    #expect(abs(scaled.inkArea - area) / area <= Tolerance.shapeArea, "ink area \(scaled.inkArea) vs \(area)")
+                    #expect(expected.bitmap.scale == scaled.scale, "compared rasters differ in scale")
+                    let areaTolerance = Tolerance.atScale(Tolerance.shapeArea, scale: expected.bitmap.scale)
+                    #expect(abs(scaled.inkArea - area) / area <= areaTolerance, "ink area \(scaled.inkArea) vs \(area)")
                     let colorExpected = expected.bitmap.strongestInkColor()
                     let colorDrawn = scaled.strongestInkColor()
                     print("LAYER_MOTION_MEASURED dot_colors \(name(appearance)) palette=\(resolved(Color.liveDot, appearance)) "
@@ -359,9 +373,10 @@ import Testing
         // given
         let fixture = LayerMotionFixture()
         defer { fixture.close() }
-        let single = NSHostingView(rootView: LiveStepLineView(text: "Working"))
+        let single = NSHostingView(rootView: LiveStepLineView(text: "Working").environment(\.hfReduceMotionOverride, false))
         single.frame = CGRect(x: 0, y: 0, width: 300, height: 30)
-        let triple = NSHostingView(rootView: LiveStepLineView(text: "Working", indicator: .threeDots))
+        let triple = NSHostingView(rootView: LiveStepLineView(text: "Working", indicator: .threeDots)
+            .environment(\.hfReduceMotionOverride, false))
         triple.frame = CGRect(x: 0, y: 60, width: 300, height: 30)
         fixture.container.addSubview(single)
         fixture.container.addSubview(triple)
