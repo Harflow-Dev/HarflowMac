@@ -111,6 +111,8 @@ struct SidebarNativeList: NSViewRepresentable {
         var settledGeneration = -1
         var reconciliation: Task<Void, Never>?
         var observers: [NSObjectProtocol] = []
+        var chromeReassertQueued = false
+        var scrollerObservation: NSKeyValueObservation?
         var applyingSelection = false
         var applyingStructure = false
         var pendingHeights: Set<SidebarDisplayID> = []
@@ -163,6 +165,38 @@ struct SidebarNativeList: NSViewRepresentable {
                     }
                 })
             }
+            observers.append(NotificationCenter.default.addObserver(
+                forName: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil, queue: nil
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.applyOwnedChrome() }
+            })
+            scrollerObservation = scroll.observe(\.scrollerStyle) { [weak self, weak scroll] _, _ in
+                MainActor.assumeIsolated { self?.queueChromeReassert(for: scroll) }
+            }
+        }
+
+        /// Re-asserts the sidebar's owned scroller chrome, writing only values that differ. Called
+        /// when the system's preferred scroller style changes or AppKit restyles the view to legacy.
+        func applyOwnedChrome() {
+            guard let scroll else { return }
+            if scroll.scrollerStyle != .overlay { scroll.scrollerStyle = .overlay }
+            if !scroll.autohidesScrollers { scroll.autohidesScrollers = true }
+            if scroll.hasVerticalScroller, scroll.verticalScroller?.controlSize != .small {
+                scroll.verticalScroller?.controlSize = .small
+            }
+        }
+
+        /// Defers the re-assert out of the KVO callback so it never writes while AppKit is inside
+        /// its own restyle; repeated notifications coalesce into one queued hop.
+        func queueChromeReassert(for observedScroll: NSScrollView?) {
+            guard observedScroll === scroll, scroll?.scrollerStyle != .overlay, !chromeReassertQueued else { return }
+            chromeReassertQueued = true
+            Task { @MainActor [weak self] in
+                await Task.yield()
+                guard let self else { return }
+                chromeReassertQueued = false
+                applyOwnedChrome()
+            }
         }
 
         func update(presentation: SidebarListPresentation, selection: MonitorDestination?, seenIDs: Set<String>, environment: EnvironmentValues) {
@@ -192,6 +226,8 @@ struct SidebarNativeList: NSViewRepresentable {
             generation += 1
             observers.forEach(NotificationCenter.default.removeObserver)
             observers.removeAll()
+            scrollerObservation?.invalidate()
+            scrollerObservation = nil
             outline?.onLayout = nil
             outline?.onWillLayout = nil
             outline?.onDidLayout = nil

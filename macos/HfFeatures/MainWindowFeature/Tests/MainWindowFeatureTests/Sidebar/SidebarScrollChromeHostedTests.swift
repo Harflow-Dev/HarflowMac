@@ -107,6 +107,31 @@ import Testing
         )
     }
 
+    @Test func givenHostedSidebar_whenScrollerStyleIsRestyledToLegacy_thenOverlayChromeIsReasserted() async throws {
+        // given
+        _ = NSApplication.shared
+        let model = SidebarViewModelMock(sections: overflowingSections())
+        let host = NSHostingView(rootView: AnyView(SidebarView(model).frame(width: 300, height: 700)))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 300, height: 700),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.contentView = nil; window.close() }
+        await waitUntil(timeout: 5) { settledSidebar(host) != nil }
+        let scroll = try #require(settledSidebar(host)?.1)
+        // when — AppKit restyles the owned scroll view, as it does on a preferred-style change.
+        scroll.scrollerStyle = .legacy
+        scroll.autohidesScrollers = false
+        await waitUntil(timeout: 5) {
+            scroll.scrollerStyle == .overlay && scroll.autohidesScrollers
+        }
+        // then
+        #expect(scroll.scrollerStyle == .overlay)
+        #expect(scroll.autohidesScrollers)
+        #expect(scroll.verticalScroller?.controlSize == .small)
+    }
+
     private func descendants(_ view: NSView) -> [NSView] {
         view.subviews.flatMap { [$0] + descendants($0) }
     }
