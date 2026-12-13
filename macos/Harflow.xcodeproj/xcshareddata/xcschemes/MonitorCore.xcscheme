@@ -60,13 +60,13 @@
       useCustomWorkingDirectory = "NO"
       debugDocumentVersioning = "YES">
       <MacroExpansion>
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "MonitorCore"
-               BuildableName = "MonitorCore"
-               BlueprintName = "MonitorCore"
-               ReferencedContainer = "container:HfCore/MonitorCore">
-            </BuildableReference>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "MonitorCore"
+            BuildableName = "MonitorCore"
+            BlueprintName = "MonitorCore"
+            ReferencedContainer = "container:HfCore/MonitorCore">
+         </BuildableReference>
       </MacroExpansion>
    </ProfileAction>
    <AnalyzeAction

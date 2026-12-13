@@ -60,13 +60,13 @@
       useCustomWorkingDirectory = "NO"
       debugDocumentVersioning = "YES">
       <MacroExpansion>
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "Harflow"
-               BuildableName = "Harflow"
-               BlueprintName = "Harflow"
-               ReferencedContainer = "container:HfFeatures/Harflow">
-            </BuildableReference>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "Harflow"
+            BuildableName = "Harflow"
+            BlueprintName = "Harflow"
+            ReferencedContainer = "container:HfFeatures/Harflow">
+         </BuildableReference>
       </MacroExpansion>
    </ProfileAction>
    <AnalyzeAction

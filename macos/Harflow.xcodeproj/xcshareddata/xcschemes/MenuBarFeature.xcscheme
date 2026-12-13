@@ -60,13 +60,13 @@
       useCustomWorkingDirectory = "NO"
       debugDocumentVersioning = "YES">
       <MacroExpansion>
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "MenuBarFeature"
-               BuildableName = "MenuBarFeature"
-               BlueprintName = "MenuBarFeature"
-               ReferencedContainer = "container:HfFeatures/MenuBarFeature">
-            </BuildableReference>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "MenuBarFeature"
+            BuildableName = "MenuBarFeature"
+            BlueprintName = "MenuBarFeature"
+            ReferencedContainer = "container:HfFeatures/MenuBarFeature">
+         </BuildableReference>
       </MacroExpansion>
    </ProfileAction>
    <AnalyzeAction

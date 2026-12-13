@@ -60,13 +60,13 @@
       useCustomWorkingDirectory = "NO"
       debugDocumentVersioning = "YES">
       <MacroExpansion>
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "MainWindowFeature"
-               BuildableName = "MainWindowFeature"
-               BlueprintName = "MainWindowFeature"
-               ReferencedContainer = "container:HfFeatures/MainWindowFeature">
-            </BuildableReference>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "MainWindowFeature"
+            BuildableName = "MainWindowFeature"
+            BlueprintName = "MainWindowFeature"
+            ReferencedContainer = "container:HfFeatures/MainWindowFeature">
+         </BuildableReference>
       </MacroExpansion>
    </ProfileAction>
    <AnalyzeAction

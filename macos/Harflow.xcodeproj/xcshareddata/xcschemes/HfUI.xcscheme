@@ -60,13 +60,13 @@
       useCustomWorkingDirectory = "NO"
       debugDocumentVersioning = "YES">
       <MacroExpansion>
-            <BuildableReference
-               BuildableIdentifier = "primary"
-               BlueprintIdentifier = "HfUI"
-               BuildableName = "HfUI"
-               BlueprintName = "HfUI"
-               ReferencedContainer = "container:HfFoundation/HfUI">
-            </BuildableReference>
+         <BuildableReference
+            BuildableIdentifier = "primary"
+            BlueprintIdentifier = "HfUI"
+            BuildableName = "HfUI"
+            BlueprintName = "HfUI"
+            ReferencedContainer = "container:HfFoundation/HfUI">
+         </BuildableReference>
       </MacroExpansion>
    </ProfileAction>
    <AnalyzeAction
