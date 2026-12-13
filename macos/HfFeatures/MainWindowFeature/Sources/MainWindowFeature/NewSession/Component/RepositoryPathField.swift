@@ -129,7 +129,10 @@ struct RepositoryPathField: NSViewRepresentable {
                 view.stringValue = field.text
                 lastDelivered = field.text
             }
-            view.isEnabled = isEditable
+            // Written only on change: an unchanged write still posts KVO will/didChange, which the system AutoFill
+            // helper observes and answers by attaching a child window to the field's window, which may be a popover
+            // that is already closing.
+            if view.isEnabled != isEditable { view.isEnabled = isEditable }
         }
 
         func control(_ control: NSControl, textShouldBeginEditing fieldEditor: NSText) -> Bool {
