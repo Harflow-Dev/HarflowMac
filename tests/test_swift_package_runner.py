@@ -835,7 +835,7 @@ def test_appkit_partition_shares_one_deadline_between_probe_and_host(
 
 ACTIVATION_RECEIPT = (
     "APPKIT_ACTIVATION active=true key=true\n"
-    "APPKIT_WINDOW_UNCONSTRAINED ok=true requested=1324x968 actual=1324x968\n"
+    "APPKIT_WINDOW_UNCONSTRAINED ok=true topOnScreen=true requested=1324x968 actual=1324x968\n"
     "APPKIT_KEYBOARD fullKeyboardAccess=false"
 )
 
@@ -1008,8 +1008,9 @@ def test_prepare_appkit_host_rejects_toolchain_version_and_path_mismatches(
         (ACTIVATION_RECEIPT, 7, "host-activation failed"),
         ("APPKIT_ACTIVATION active=false key=false\n" + ACTIVATION_RECEIPT, 0, "activation self-test"),
         (ACTIVATION_RECEIPT + "\nAPPKIT_ACTIVATION active=true key=true", 0, "activation self-test"),
-        ("APPKIT_ACTIVATION active=true key=true", 0, "unconstrained window frames"),
-        (ACTIVATION_RECEIPT.replace("ok=true", "ok=false"), 0, "unconstrained window frames"),
+        ("APPKIT_ACTIVATION active=true key=true", 0, "window frames"),
+        (ACTIVATION_RECEIPT.replace("ok=true", "ok=false"), 0, "window frames"),
+        (ACTIVATION_RECEIPT.replace("topOnScreen=true", "topOnScreen=false"), 0, "window frames"),
     ],
 )
 def test_prepare_appkit_host_rejects_activation_readiness_and_nonzero_setup(

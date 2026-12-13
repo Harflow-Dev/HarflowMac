@@ -149,12 +149,14 @@ evidence. Remaining independent partitions run after failures, then the runner e
 Fake-Swift regression tests live in `tests/test_swift_package_runner.py`.
 
 For the suites the runner executes in the AppKit host (`HOSTED_SUITES` in `scripts/test-swift-package.py`),
-window frames are left unconstrained by the display, so a test window keeps its requested content size on a
-small CI display; plain `swift test` suites remain subject to the display. The activation self-test proves
-this with the required receipt `APPKIT_WINDOW_UNCONSTRAINED ok=true` and also prints the diagnostic
-`APPKIT_KEYBOARD` line. Hosted keyboard-traversal suites need Full Keyboard Access: CI enables it with
-`defaults write -g AppleKeyboardUIMode -int 2` and fails if the value is not 2, and locally it follows the
-developer's own setting.
+window frames are not limited in size by the display, so a test window keeps its requested content size on a
+small CI display, while its position is still constrained: the top edge is capped at the top of the visible
+screen and the left edge clamped to its left boundary, and overflow falls below the bottom; plain `swift test`
+suites remain subject to the display. The activation self-test proves this with the required receipt
+`APPKIT_WINDOW_UNCONSTRAINED ok=true topOnScreen=true` and also prints the diagnostic `APPKIT_KEYBOARD` line.
+Hosted keyboard-traversal suites need Full Keyboard Access: CI enables it with `defaults write -g
+AppleKeyboardUIMode -int 2` and fails if the value is not 2, and locally it follows the developer's own
+setting.
 
 ### Accessibility lookups in hosted tests
 

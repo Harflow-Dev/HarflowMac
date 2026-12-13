@@ -91,18 +91,38 @@ private func verifyHostDefaultsAtExit() -> Bool {
 
 // MARK: - Window frame constraining
 
-/// Replaces `NSWindow.constrainFrameRect(_:to:)` with an implementation that returns the frame
-/// unchanged. Shared CI runners have small displays, and hosted tests specify exact window sizes;
-/// AppKit otherwise clamps a titled window to the screen on `orderFront`. Constraining is
-/// display-dependent environment, not product behaviour under test. Subclasses that do not
-/// override the method inherit this implementation.
+/// Replaces `NSWindow.constrainFrameRect(_:to:)` with an implementation that keeps the requested
+/// size and constrains only the position. Shared CI runners have small displays, and hosted tests
+/// specify exact window sizes; AppKit otherwise clamps a titled window to the screen on
+/// `orderFront`. The size limit is display-dependent environment, not product behaviour under test.
+/// The position stays constrained the way AppKit does it: given a screen, the frame moves so its
+/// top edge is at or below the top of that screen's `visibleFrame` and its left edge at or right of
+/// its left edge (the screen is the one the frame overlaps most), so the title bar and toolbar remain
+/// on screen and any overflow falls below the bottom. The frame is never shrunk. AppKit applies it when a window is ordered front; a later
+/// `setFrame(_:display:)` or `setContentSize(_:)` is not constrained, so size a test window before
+/// showing it. Subclasses that do not override the method inherit this implementation.
 @MainActor
 private func disableWindowFrameConstraining() {
     guard let method = class_getInstanceMethod(NSWindow.self, #selector(NSWindow.constrainFrameRect(_:to:))) else {
         fail("NSWindow.constrainFrameRect(_:to:) not found")
     }
-    let unconstrained: @convention(block) (AnyObject, NSRect, NSScreen?) -> NSRect = { _, frame, _ in frame }
-    method_setImplementation(method, imp_implementationWithBlock(unconstrained))
+    let sizePreserving: @convention(block) (AnyObject, NSRect, NSScreen?) -> NSRect = { _, frame, screen in
+        // The screen the frame overlaps most, as `NSWindow.screen` reports it; the passed screen is the
+        // main screen, which on a multi-display Mac need not hold the window. It is the fallback when the
+        // frame overlaps no screen.
+        func overlap(_ candidate: NSScreen) -> CGFloat {
+            let shared = candidate.frame.intersection(frame)
+            return shared.isNull ? 0 : shared.width * shared.height
+        }
+        let overlapping = NSScreen.screens.max { overlap($0) < overlap($1) }.flatMap { overlap($0) > 0 ? $0 : nil }
+        guard let screen = overlapping ?? screen else { return frame }
+        let visible = screen.visibleFrame
+        var constrained = frame
+        constrained.origin.y = min(frame.origin.y, visible.maxY - frame.height)
+        constrained.origin.x = max(frame.origin.x, visible.minX)
+        return constrained
+    }
+    method_setImplementation(method, imp_implementationWithBlock(sizePreserving))
 }
 
 private func fail(_ message: String) -> Never {
@@ -186,9 +206,10 @@ private final class AppKitTestHostDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// Proves a titled window larger than the main screen keeps its requested content size after
-    /// `orderFront`, and prints the `APPKIT_WINDOW_UNCONSTRAINED` receipt.
+    /// `orderFront` while its top edge stays within the screen's visible frame, and prints the `APPKIT_WINDOW_UNCONSTRAINED` receipt.
     private func verifyWindowFrameIsUnconstrained() -> Bool {
-        let screen = NSScreen.main?.frame.size ?? NSSize(width: 1024, height: 768)
+        // The window is created at the origin, so size it from the screen at the origin (the primary one).
+        let screen = NSScreen.screens.first?.frame.size ?? NSSize(width: 1024, height: 768)
         let requested = NSSize(width: screen.width + 300, height: screen.height + 200)
         let window = NSWindow(
             contentRect: NSRect(origin: NSPoint(x: 0, y: 0), size: requested),
@@ -199,10 +220,11 @@ private final class AppKitTestHostDelegate: NSObject, NSApplicationDelegate {
         window.orderFront(nil)
         let actual = window.contentView?.bounds.size ?? .zero
         let ok = actual == requested
+        let topOnScreen = window.screen.map { window.frame.maxY <= $0.visibleFrame.maxY + 0.5 } ?? false
         window.close()
         func text(_ size: NSSize) -> String { "\(Int(size.width))x\(Int(size.height))" }
-        print("APPKIT_WINDOW_UNCONSTRAINED ok=\(ok) requested=\(text(requested)) actual=\(text(actual))")
-        return ok
+        print("APPKIT_WINDOW_UNCONSTRAINED ok=\(ok) topOnScreen=\(topOnScreen) requested=\(text(requested)) actual=\(text(actual))")
+        return ok && topOnScreen
     }
 
     /// An ObjC exception raised inside a main-actor Task must terminate the host abnormally

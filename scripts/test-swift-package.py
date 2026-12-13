@@ -1072,8 +1072,8 @@ def prepare_appkit_host(swift: str, package: str, output_dir: str,
     activation_lines = [line for line in receipt_lines if line.startswith("APPKIT_ACTIVATION")]
     if activation_lines != ["APPKIT_ACTIVATION active=true key=true"]:
         raise RunnerError("AppKit host activation self-test did not produce the required receipt")
-    if not any(line.startswith("APPKIT_WINDOW_UNCONSTRAINED ok=true ") for line in receipt_lines):
-        raise RunnerError("AppKit host activation self-test did not prove unconstrained window frames")
+    if not any(line.startswith("APPKIT_WINDOW_UNCONSTRAINED ok=true topOnScreen=true ") for line in receipt_lines):
+        raise RunnerError("AppKit host activation self-test did not prove size-preserving, on-screen window frames")
     activation_defaults = validate_host_defaults_receipt(
         _read_text(evidence["host-activation"]["stderr_log"], strict=False), "activation self-test stderr")
     if activation_defaults:
