@@ -3,20 +3,21 @@
 //  HfTestUtilities
 //
 
-// Test-only and macOS-only: opens a SwiftUI `Menu` through its accessibility press and reads the real `NSMenu`.
+// Test-only and macOS-only: opens a SwiftUI `Menu` (accessibility press, or a click on its pop-up button) and reads the real `NSMenu`.
 import AppKit
 import Foundation
 import Testing
 
 // MARK: - NativeMenuCapture
 
-/// Opens a menu by pressing its accessibility element and captures the real `NSMenu` AppKit tracks, then cancels
-/// tracking so the menu can be read (and its items' actions performed) without staying open.
+/// Opens a menu and captures the real `NSMenu` AppKit tracks, then cancels tracking so the menu can be read (and its
+/// items' actions performed) without staying open.
 ///
 /// On macOS 27 a SwiftUI `Menu` has no `NSPopUpButton` behind it; its accessibility node is an `AXMenuButton` whose press
-/// starts native menu tracking one run-loop turn later. The tracking loop owns the main run loop until it is cancelled, so
-/// the cancel timer is registered in the tracking mode too. The menu object stays valid and keeps its items after
-/// tracking ends.
+/// starts native menu tracking one run-loop turn later. On macOS 26 a SwiftUI `Menu` is an `NSPopUpButton` subclass that
+/// refuses the accessibility press, so after the refused press it is opened with `performClick(_:)` from a run-loop timer, which runs the tracking
+/// loop synchronously inside the wait. Either way the tracking loop owns the main run loop until it is cancelled, so the
+/// cancel timer is registered in the tracking mode too. The menu object stays valid and keeps its items after tracking ends.
 @MainActor
 public final class NativeMenuCapture: NSObject {
     /// The menu AppKit began tracking before the deadline, `nil` when none did.
@@ -33,7 +34,12 @@ public final class NativeMenuCapture: NSObject {
 
     override public init() { super.init() }
 
-    /// Presses `node` and waits until its menu has been tracked and cancelled.
+    /// Opens `node` and waits until its menu has been tracked and cancelled.
+    ///
+    /// The accessibility press is always tried first. Only when it is refused does the pop-up fallback run: the node itself if it
+    /// is an `NSPopUpButton`, else its cell's button, else, for a view, the one `NSPopUpButton` among its descendants (up to 4
+    /// levels; none or several resolve to nothing). That button is opened with `performClick(_:)` from a run-loop timer. When
+    /// there is no such button the refused press returns `nil` without recording an issue.
     ///
     /// A timer registered before the press, in the default and tracking run-loop modes, enforces the deadline even while
     /// AppKit's tracking loop owns the run loop. Past the deadline with no menu, an Escape key event is posted to the pressed
@@ -42,7 +48,7 @@ public final class NativeMenuCapture: NSObject {
     /// tracking late is cancelled too instead of hanging the run; it is not returned.
     ///
     /// - Parameters:
-    ///   - node: An accessibility element that opens a menu when pressed.
+    ///   - node: An `NSPopUpButton`, its cell, a view hosting one, or an accessibility element that opens a menu when pressed.
     ///   - window: The window that owns the element, for the Escape fallback. Resolved from the element when omitted.
     ///   - timeout: How long to wait for tracking to begin, in seconds.
     /// - Returns: The tracked menu, or `nil` if the press was refused or no menu began tracking in time.
@@ -70,7 +76,17 @@ public final class NativeMenuCapture: NSObject {
             poll.invalidate()
             NotificationCenter.default.removeObserver(self) // swiftlint:disable:this notification_center_detachment
         }
-        guard NativeAXTree.press(node) else { return nil }
+        if NativeAXTree.press(node) {
+            // The accessibility press was accepted: it starts tracking by itself, so nothing is clicked.
+        } else if let popUp = Self.popUpButton(for: node) {
+            // The press was refused (a macOS 26 SwiftUI `Menu`). `performClick` runs the tracking loop synchronously. Observed on the macOS 27 host (not documented AppKit
+            // behaviour): called directly, cancelling it leaves the test process exiting at the end of this frame, so the
+            // click starts from a timer, nested in the wait below.
+            let click = Timer(timeInterval: 0, repeats: false) { _ in MainActor.assumeIsolated { popUp.performClick(nil) } }
+            RunLoop.main.add(click, forMode: .default)
+        } else {
+            return nil
+        }
         while !finished { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
         // Drain with the observer and timer still active: a late menu is cancelled by the timer.
         for _ in 0 ..< 15 { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.02)) }
@@ -118,6 +134,21 @@ public final class NativeMenuCapture: NSObject {
               ) else { return }
         sentEscape = true
         NSApp.postEvent(event, atStart: true)
+    }
+
+    /// The pop-up button a node is, belongs to or uniquely hosts: the node itself, its cell's control view, or the only pop-up
+    /// button among a view's descendants (bounded depth); `nil` when a view has none or several.
+    private static func popUpButton(for node: NSObject) -> NSPopUpButton? {
+        if let button = node as? NSPopUpButton { return button }
+        if let button = (node as? NSPopUpButtonCell)?.controlView as? NSPopUpButton { return button }
+        guard let view = node as? NSView else { return nil }
+        var found: [NSPopUpButton] = []
+        var level = view.subviews
+        for _ in 0 ..< 4 {
+            found += level.compactMap { $0 as? NSPopUpButton }
+            level = level.flatMap(\.subviews)
+        }
+        return found.count == 1 ? found[0] : nil
     }
 
     /// The window an accessibility element belongs to, resolved through its accessibility parents.

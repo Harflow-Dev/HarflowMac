@@ -179,5 +179,109 @@ extension NativeAXSuites {
         #expect(outcome.issues.count == 1)
         #expect(node.returnedFromTracking)
     }
+
+    private func hostedPopUp(pullsDown: Bool) -> (button: NSPopUpButton, window: NSWindow) {
+        let button = NSPopUpButton(frame: CGRect(x: 20, y: 100, width: 200, height: 26), pullsDown: pullsDown)
+        button.addItems(withTitles: ["Title", "Item one", "Item two"])
+        let content = NSView()
+        let window = mountedWindow(content)
+        content.addSubview(button)
+        window.makeKeyAndOrderFront(nil)
+        pump()
+        return (button, window)
+    }
+
+    @Test(arguments: [true, false])
+    func givenARealPopUpButtonInAKeyWindow_whenItIsPressed_thenItsMenuIsCapturedAndTrackingIsCancelled(pullsDown: Bool) throws {
+        // given
+        let (button, window) = hostedPopUp(pullsDown: pullsDown)
+        defer { window.close() }
+        let capture = NativeMenuCapture()
+
+        // when
+        let outcome = NativeAXTree.capturingIssues { capture.open(pressing: button, in: window, timeout: 3) }
+
+        // then
+        #expect(outcome.issues.isEmpty, "\(outcome.issues)")
+        #expect(!capture.timedOut)
+        #expect(outcome.result === button.menu)
+        #expect(outcome.result?.items.map(\.title) == button.menu?.items.map(\.title))
+        #expect(outcome.result?.items.map(\.title) == ["Title", "Item one", "Item two"])
+    }
+
+    @Test func givenAPopUpButtonInsideAContainerView_whenTheContainerIsOpened_thenTheButtonsMenuIsCaptured() throws {
+        // given
+        let (button, window) = hostedPopUp(pullsDown: false)
+        defer { window.close() }
+        let container = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        let wrapper = NSView(frame: container.bounds)
+        container.addSubview(wrapper)
+        button.removeFromSuperview()
+        wrapper.addSubview(button)
+        window.contentView?.addSubview(container)
+        let capture = NativeMenuCapture()
+
+        // when
+        let outcome = NativeAXTree.capturingIssues { capture.open(pressing: container, in: window, timeout: 3) }
+
+        // then
+        #expect(outcome.issues.isEmpty, "\(outcome.issues)")
+        #expect(outcome.result === button.menu)
+    }
+
+    @Test func givenAPopUpButtonsCell_whenItIsOpened_thenTheButtonsMenuIsCaptured() throws {
+        // given
+        let (button, window) = hostedPopUp(pullsDown: false)
+        defer { window.close() }
+        let cell = try #require(button.cell as? NSPopUpButtonCell)
+        let capture = NativeMenuCapture()
+
+        // when
+        let outcome = NativeAXTree.capturingIssues { capture.open(pressing: cell, in: window, timeout: 3) }
+
+        // then
+        #expect(outcome.issues.isEmpty, "\(outcome.issues)")
+        #expect(outcome.result === button.menu)
+    }
+
+    @Test func givenADisabledPopUpButton_whenItIsOpened_thenTheTimeoutIsBoundedAndReported() throws {
+        // given
+        let (button, window) = hostedPopUp(pullsDown: false)
+        defer { window.close() }
+        button.isEnabled = false
+        let capture = NativeMenuCapture()
+
+        // when
+        let started = Date()
+        let outcome = NativeAXTree.capturingIssues { capture.open(pressing: button, in: window, timeout: 0.3) }
+
+        // then
+        #expect(outcome.result == nil)
+        #expect(capture.timedOut)
+        #expect(outcome.issues.count == 1)
+        #expect(Date().timeIntervalSince(started) < 3)
+    }
+
+    @Test func givenAContainerWithTwoPopUpButtons_whenItIsOpened_thenNothingIsOpenedAndNoIssueIsRecorded() throws {
+        // given
+        let (first, window) = hostedPopUp(pullsDown: false)
+        defer { window.close() }
+        let second = NSPopUpButton(frame: CGRect(x: 20, y: 60, width: 200, height: 26), pullsDown: false)
+        second.addItems(withTitles: ["Other"])
+        let container = NSView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        first.removeFromSuperview()
+        container.addSubview(first)
+        container.addSubview(second)
+        window.contentView?.addSubview(container)
+        let capture = NativeMenuCapture()
+
+        // when
+        let outcome = NativeAXTree.capturingIssues { capture.open(pressing: container, in: window, timeout: 0.3) }
+
+        // then
+        #expect(outcome.result == nil)
+        #expect(!capture.timedOut)
+        #expect(outcome.issues.isEmpty, "\(outcome.issues)")
+    }
 }
 }
