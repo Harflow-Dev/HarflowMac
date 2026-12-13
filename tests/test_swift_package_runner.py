@@ -833,6 +833,13 @@ def test_appkit_partition_shares_one_deadline_between_probe_and_host(
     assert any("timed out" in failure for failure in result.failures)
 
 
+ACTIVATION_RECEIPT = (
+    "APPKIT_ACTIVATION active=true key=true\n"
+    "APPKIT_WINDOW_UNCONSTRAINED ok=true requested=1324x968 actual=1324x968\n"
+    "APPKIT_KEYBOARD fullKeyboardAccess=false"
+)
+
+
 def _fake_host_setup_environment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -842,7 +849,7 @@ def _fake_host_setup_environment(
     include_testing_image: bool = True,
     version_mismatch: bool = False,
     selected_swift_mismatch: bool = False,
-    activation_receipt: str = "APPKIT_ACTIVATION active=true key=true",
+    activation_receipt: str = ACTIVATION_RECEIPT,
     activation_returncode: int = 0,
     activation_defaults: str | None = runner.HOST_DEFAULTS_RECEIPT,
     exception_receipt: str = "APPKIT_EXCEPTION name=NSInvalidArgumentException reason=AppKitTestHost exception self-test",
@@ -996,9 +1003,13 @@ def test_prepare_appkit_host_rejects_toolchain_version_and_path_mismatches(
 @pytest.mark.parametrize(
     ("receipt", "returncode", "message"),
     [
-        ("APPKIT_ACTIVATION active=false key=true", 0, "activation self-test"),
-        ("APPKIT_ACTIVATION active=true key=false", 0, "activation self-test"),
-        ("APPKIT_ACTIVATION active=true key=true", 7, "host-activation failed"),
+        ("APPKIT_ACTIVATION active=false key=true\n" + ACTIVATION_RECEIPT.split("\n", 1)[1], 0, "activation self-test"),
+        ("APPKIT_ACTIVATION active=true key=false\n" + ACTIVATION_RECEIPT.split("\n", 1)[1], 0, "activation self-test"),
+        (ACTIVATION_RECEIPT, 7, "host-activation failed"),
+        ("APPKIT_ACTIVATION active=false key=false\n" + ACTIVATION_RECEIPT, 0, "activation self-test"),
+        (ACTIVATION_RECEIPT + "\nAPPKIT_ACTIVATION active=true key=true", 0, "activation self-test"),
+        ("APPKIT_ACTIVATION active=true key=true", 0, "unconstrained window frames"),
+        (ACTIVATION_RECEIPT.replace("ok=true", "ok=false"), 0, "unconstrained window frames"),
     ],
 )
 def test_prepare_appkit_host_rejects_activation_readiness_and_nonzero_setup(

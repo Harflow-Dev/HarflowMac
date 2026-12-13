@@ -89,6 +89,22 @@ private func verifyHostDefaultsAtExit() -> Bool {
     return true
 }
 
+// MARK: - Window frame constraining
+
+/// Replaces `NSWindow.constrainFrameRect(_:to:)` with an implementation that returns the frame
+/// unchanged. Shared CI runners have small displays, and hosted tests specify exact window sizes;
+/// AppKit otherwise clamps a titled window to the screen on `orderFront`. Constraining is
+/// display-dependent environment, not product behaviour under test. Subclasses that do not
+/// override the method inherit this implementation.
+@MainActor
+private func disableWindowFrameConstraining() {
+    guard let method = class_getInstanceMethod(NSWindow.self, #selector(NSWindow.constrainFrameRect(_:to:))) else {
+        fail("NSWindow.constrainFrameRect(_:to:) not found")
+    }
+    let unconstrained: @convention(block) (AnyObject, NSRect, NSScreen?) -> NSRect = { _, frame, _ in frame }
+    method_setImplementation(method, imp_implementationWithBlock(unconstrained))
+}
+
 private func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data("AppKit test host: \(message)\n".utf8))
     exit(1)
@@ -161,10 +177,32 @@ private final class AppKitTestHostDelegate: NSObject, NSApplicationDelegate {
             }
             print("APPKIT_ACTIVATION active=\(NSApp.isActive) key=\(window.isKeyWindow)")
             let activated = NSApp.isActive && window.isKeyWindow
+            let unconstrained = verifyWindowFrameIsUnconstrained()
+            print("APPKIT_KEYBOARD fullKeyboardAccess=\(NSApp.isFullKeyboardAccessEnabled)")
             let defaultsClean = verifyHostDefaultsAtExit()
             fflush(nil)
-            exit(activated && defaultsClean ? 0 : 1)
+            exit(activated && unconstrained && defaultsClean ? 0 : 1)
         }
+    }
+
+    /// Proves a titled window larger than the main screen keeps its requested content size after
+    /// `orderFront`, and prints the `APPKIT_WINDOW_UNCONSTRAINED` receipt.
+    private func verifyWindowFrameIsUnconstrained() -> Bool {
+        let screen = NSScreen.main?.frame.size ?? NSSize(width: 1024, height: 768)
+        let requested = NSSize(width: screen.width + 300, height: screen.height + 200)
+        let window = NSWindow(
+            contentRect: NSRect(origin: NSPoint(x: 0, y: 0), size: requested),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false
+        )
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+        window.orderFront(nil)
+        let actual = window.contentView?.bounds.size ?? .zero
+        let ok = actual == requested
+        window.close()
+        func text(_ size: NSSize) -> String { "\(Int(size.width))x\(Int(size.height))" }
+        print("APPKIT_WINDOW_UNCONSTRAINED ok=\(ok) requested=\(text(requested)) actual=\(text(actual))")
+        return ok
     }
 
     /// An ObjC exception raised inside a main-actor Task must terminate the host abnormally
@@ -228,6 +266,7 @@ private struct AppKitTestHost {
             fail("effective defaults differ from the host overrides: \(problem)")
         }
         let application = NSApplication.shared
+        disableWindowFrameConstraining()
         application.setActivationPolicy(.regular)
         let delegate = AppKitTestHostDelegate()
         application.delegate = delegate
