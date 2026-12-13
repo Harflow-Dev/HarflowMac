@@ -148,6 +148,14 @@ progress identifies the log directory; full logs, event streams and a final mani
 evidence. Remaining independent partitions run after failures, then the runner exits nonzero.
 Fake-Swift regression tests live in `tests/test_swift_package_runner.py`.
 
+For the suites the runner executes in the AppKit host (`HOSTED_SUITES` in `scripts/test-swift-package.py`),
+window frames are left unconstrained by the display, so a test window keeps its requested content size on a
+small CI display; plain `swift test` suites remain subject to the display. The activation self-test proves
+this with the required receipt `APPKIT_WINDOW_UNCONSTRAINED ok=true` and also prints the diagnostic
+`APPKIT_KEYBOARD` line. Hosted keyboard-traversal suites need Full Keyboard Access: CI enables it with
+`defaults write -g AppleKeyboardUIMode -int 2` and fails if the value is not 2, and locally it follows the
+developer's own setting.
+
 ### Accessibility lookups in hosted tests
 
 Tests that read the accessibility tree of a mounted view use `NativeAXTree` and `NativeMenuCapture` from `HfTestUtilities` (macOS only, test-only), not hand-written walks. `NativeAXTree` collects every `NSView` descendant of the root and each one's accessibility children (de-duplicated, view pre-order), so rows hosted in tables stay reachable, and a tree deeper or larger than its bounds records a test issue. SwiftUI builds its accessibility nodes only while `AXEnhancedUserInterface` is on: take it with `NativeAXTree.enableEnhancedAccessibility()` (or `withEnhancedAccessibility`) and release it when the fixture closes. Leases only coordinate with other lease holders: a suite that sets `AXEnhancedUserInterface` directly or uses `AccessibilityEnhancedUITrait` saves and restores the flag on its own, so mix them only in suites that run serialized. On macOS 27:

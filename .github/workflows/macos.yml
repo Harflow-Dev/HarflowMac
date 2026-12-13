@@ -36,6 +36,13 @@ jobs:
         run: /usr/bin/python3 -I scripts/ci/trust_swift_macros.py
       - run: macos/build-app.sh
       - run: /usr/bin/python3 -I scripts/ci/release.py bundle
+      - name: Enable Full Keyboard Access for hosted keyboard tests
+        shell: bash
+        run: |
+          defaults write -g AppleKeyboardUIMode -int 2
+          value="$(defaults read -g AppleKeyboardUIMode)"
+          echo "AppleKeyboardUIMode=$value"
+          test "$value" = 2
       - name: Guarded Swift package tests
         shell: bash
         run: |
