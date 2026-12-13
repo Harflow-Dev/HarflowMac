@@ -98,31 +98,64 @@ private func verifyHostDefaultsAtExit() -> Bool {
 /// The position stays constrained the way AppKit does it: given a screen, the frame moves so its
 /// top edge is at or below the top of that screen's `visibleFrame` and its left edge at or right of
 /// its left edge (the screen is the one the frame overlaps most), so the title bar and toolbar remain
-/// on screen and any overflow falls below the bottom. The frame is never shrunk. AppKit applies it when a window is ordered front; a later
-/// `setFrame(_:display:)` or `setContentSize(_:)` is not constrained, so size a test window before
-/// showing it. Subclasses that do not override the method inherit this implementation.
+/// on screen and any overflow falls below the bottom. The frame is never shrunk. AppKit applies it when a window is ordered front;
+/// later moves and resizes (`setFrame(_:display:)`, `setContentSize(_:)`, SwiftUI-driven growth) do not
+/// go through it and are corrected by the move/resize observer installed here. Subclasses that do not
+/// override the method inherit this implementation.
 @MainActor
 private func disableWindowFrameConstraining() {
     guard let method = class_getInstanceMethod(NSWindow.self, #selector(NSWindow.constrainFrameRect(_:to:))) else {
         fail("NSWindow.constrainFrameRect(_:to:) not found")
     }
     let sizePreserving: @convention(block) (AnyObject, NSRect, NSScreen?) -> NSRect = { _, frame, screen in
-        // The screen the frame overlaps most, as `NSWindow.screen` reports it; the passed screen is the
-        // main screen, which on a multi-display Mac need not hold the window. It is the fallback when the
-        // frame overlaps no screen.
-        func overlap(_ candidate: NSScreen) -> CGFloat {
-            let shared = candidate.frame.intersection(frame)
-            return shared.isNull ? 0 : shared.width * shared.height
-        }
-        let overlapping = NSScreen.screens.max { overlap($0) < overlap($1) }.flatMap { overlap($0) > 0 ? $0 : nil }
-        guard let screen = overlapping ?? screen else { return frame }
-        let visible = screen.visibleFrame
-        var constrained = frame
-        constrained.origin.y = min(frame.origin.y, visible.maxY - frame.height)
-        constrained.origin.x = max(frame.origin.x, visible.minX)
-        return constrained
+        keptOnScreen(frame, fallback: screen)
     }
     method_setImplementation(method, imp_implementationWithBlock(sizePreserving))
+    installWindowFrameCorrection()
+}
+
+/// The frame moved, never resized, so its top edge is at or below the top of the visible frame of the
+/// screen it overlaps most (as `NSWindow.screen` reports it) and its left edge at or right of that
+/// screen's left edge. The fallback is used when the frame overlaps no screen, and is the main screen
+/// for the AppKit callback; without any screen the frame is returned unchanged.
+private func keptOnScreen(_ frame: NSRect, fallback: NSScreen?) -> NSRect {
+    func overlap(_ candidate: NSScreen) -> CGFloat {
+        let shared = candidate.frame.intersection(frame)
+        return shared.isNull ? 0 : shared.width * shared.height
+    }
+    let overlapping = NSScreen.screens.max { overlap($0) < overlap($1) }.flatMap { overlap($0) > 0 ? $0 : nil }
+    guard let screen = overlapping ?? fallback ?? NSScreen.screens.first else { return frame }
+    let visible = screen.visibleFrame
+    var constrained = frame
+    constrained.origin.y = min(frame.origin.y, visible.maxY - frame.height)
+    constrained.origin.x = max(frame.origin.x, visible.minX)
+    return constrained
+}
+
+/// Later `setFrame(_:display:)`, `setContentSize(_:)` and SwiftUI-driven resizes (a toolbar growing the
+/// window) bypass `constrainFrameRect`, and on a small display can leave a titled window entirely above
+/// the screen, where its accessibility tree is empty. After every move or resize, a visible titled
+/// window outside the position rule is moved back with `setFrameOrigin`; the size is never changed.
+/// Untitled windows (popovers, menus, panels) and invisible windows are left alone.
+@MainActor
+private func installWindowFrameCorrection() {
+    var correcting = false
+    let correct: @Sendable (Notification) -> Void = { notification in
+        MainActor.assumeIsolated {
+            guard !correcting, let window = notification.object as? NSWindow,
+                  window.isVisible, window.styleMask.contains(.titled)
+            else { return }
+            let frame = window.frame
+            let kept = keptOnScreen(frame, fallback: NSScreen.main ?? NSScreen.screens.first)
+            guard abs(kept.origin.x - frame.origin.x) > 0.5 || abs(kept.origin.y - frame.origin.y) > 0.5 else { return }
+            correcting = true
+            window.setFrameOrigin(kept.origin)
+            correcting = false
+        }
+    }
+    for name in [NSWindow.didMoveNotification, NSWindow.didResizeNotification] {
+        NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main, using: correct)
+    }
 }
 
 private func fail(_ message: String) -> Never {
@@ -207,6 +240,7 @@ private final class AppKitTestHostDelegate: NSObject, NSApplicationDelegate {
 
     /// Proves a titled window larger than the main screen keeps its requested content size after
     /// `orderFront` while its top edge stays within the screen's visible frame, and prints the `APPKIT_WINDOW_UNCONSTRAINED` receipt.
+    /// `topOnScreen` also requires the above-screen move and resize probes to be corrected.
     private func verifyWindowFrameIsUnconstrained() -> Bool {
         // The window is created at the origin, so size it from the screen at the origin (the primary one).
         let screen = NSScreen.screens.first?.frame.size ?? NSSize(width: 1024, height: 768)
@@ -220,11 +254,41 @@ private final class AppKitTestHostDelegate: NSObject, NSApplicationDelegate {
         window.orderFront(nil)
         let actual = window.contentView?.bounds.size ?? .zero
         let ok = actual == requested
-        let topOnScreen = window.screen.map { window.frame.maxY <= $0.visibleFrame.maxY + 0.5 } ?? false
+        var topOnScreen = window.screen.map { window.frame.maxY <= $0.visibleFrame.maxY + 0.5 } ?? false
         window.close()
+        topOnScreen = topOnScreen && verifyAboveScreenWindowIsCorrected()
         func text(_ size: NSSize) -> String { "\(Int(size.width))x\(Int(size.height))" }
         print("APPKIT_WINDOW_UNCONSTRAINED ok=\(ok) topOnScreen=\(topOnScreen) requested=\(text(requested)) actual=\(text(actual))")
         return ok && topOnScreen
+    }
+
+    /// Proves a visible titled window moved or resized so it lies completely above every display is
+    /// brought back by the move/resize observer, and that the correction never changes its size.
+    private func verifyAboveScreenWindowIsCorrected() -> Bool {
+        guard let first = NSScreen.screens.first else { return false }
+        let top = NSScreen.screens.map(\.visibleFrame.maxY).max() ?? first.visibleFrame.maxY
+        let probe = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            styleMask: [.titled, .resizable], backing: .buffered, defer: false
+        )
+        probe.isRestorable = false
+        probe.isReleasedWhenClosed = false
+        defer { probe.close() }
+        probe.orderFront(nil)
+        func onScreen() -> Bool {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            guard let screen = probe.screen else { return false }
+            return probe.frame.maxY <= screen.visibleFrame.maxY + 0.5
+        }
+        probe.setFrameOrigin(NSPoint(x: first.visibleFrame.minX, y: top + 12))
+        let moved = onScreen()
+        let requested = probe.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 480, height: 300)).size
+        var frame = probe.frame
+        frame.size = requested
+        frame.origin.y = top + 12
+        probe.setFrame(frame, display: false)
+        let resized = onScreen() && probe.frame.size == requested
+        return moved && resized
     }
 
     /// An ObjC exception raised inside a main-actor Task must terminate the host abnormally

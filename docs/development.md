@@ -151,7 +151,7 @@ Fake-Swift regression tests live in `tests/test_swift_package_runner.py`.
 For the suites the runner executes in the AppKit host (`HOSTED_SUITES` in `scripts/test-swift-package.py`),
 window frames are not limited in size by the display, so a test window keeps its requested content size on a
 small CI display, while its position is still constrained: the top edge is capped at the top of the visible
-screen and the left edge clamped to its left boundary, and overflow falls below the bottom; plain `swift test`
+screen and the left edge clamped to its left boundary, and overflow falls below the bottom. Because later `setFrame`, `setContentSize` and SwiftUI-driven resizes bypass that constraint, the host also observes window move and resize notifications and moves a visible titled window that has left that position rule back with `setFrameOrigin` (never changing its size); the self-test requires a window placed above the screen to be brought back. Plain `swift test`
 suites remain subject to the display. The activation self-test proves this with the required receipt
 `APPKIT_WINDOW_UNCONSTRAINED ok=true topOnScreen=true` and also prints the diagnostic `APPKIT_KEYBOARD` line.
 Hosted keyboard-traversal suites need Full Keyboard Access: CI enables it with `defaults write -g
